@@ -1,15 +1,10 @@
 from __future__ import annotations
 
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from backend.app.agents.policy_agent import retrieve_policy as policy_retrieve_policy
 from backend.app.agents.account_investigator import investigate_request
-from datetime import datetime, timedelta
-
-
-# ---------------------------------------------------------------------------
-# Valid request types (matching LoanRequest schema)
-# ---------------------------------------------------------------------------
+from backend.app.agents.policy_agent import retrieve_policy as policy_retrieve_policy
 
 VALID_REQUEST_TYPES = [
     "payment_change",
@@ -105,7 +100,7 @@ PCE_CALC_DERIVATION_CITATION = {
     "page": 1,
     "passage": "Calculation must show how the new EMI is derived (fictional process)",
 }
-PCE_POLY_REF_CITATION = {
+PCE_POLICY_REF_CITATION = {
     "filename": "payment_change_explanations.pdf",
     "page": 1,
     "passage": "Policy references must be cited for each condition (fictional requirement)",
@@ -168,13 +163,33 @@ DOC_VALUATION_REPORT_CITATION = {
     "passage": "Valuation report (if required) (fictional – only if required)",
 }
 
+# Additional verbatim passages from required_documents_policy.pdf (Page 1)
+DOC_SUBMISSION_PROCESS_CITATION = {
+    "filename": "required_documents_policy.pdf",
+    "page": 1,
+    "passage": "Documents submitted via portal or in-branch (fictional process)",
+}
+DOC_VERIFICATION_TIMELINE_CITATION = {
+    "filename": "required_documents_policy.pdf",
+    "page": 1,
+    "passage": "Verification completed within 5 business days (fictional timeline – not universal)",
+}
+DOC_MISSING_COMMUNICATION_CITATION = {
+    "filename": "required_documents_policy.pdf",
+    "page": 1,
+    "passage": "Missing documents communicated to customer (fictional process)",
+}
+DOC_EXPIRY_CITATION = {
+    "filename": "required_documents_policy.pdf",
+    "page": 1,
+    "passage": "Expired documents (older than 6 months) require resubmission (fictional assumption)",
+}
 
-# ---------------------------------------------------------------------------
-# Helper: append citation to every evidence dict
-# ---------------------------------------------------------------------------
+HUMAN_DECISION_NOTE = "This is an evidence-based assessment only. Final decisions belong to human employees."
+
 
 def _cite(passage_citation: Dict[str, Any]) -> Dict[str, Any]:
-    """Return an evidence dict with filename, page, and passage text."""
+    """Return a citation containing the exact source filename, page, and passage."""
     return {
         "filename": passage_citation["filename"],
         "page": passage_citation["page"],
@@ -182,1139 +197,758 @@ def _cite(passage_citation: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Eligibility rule checkers (code-based, no LLM arithmetic)
-# Each returns (met: Optional[bool], evidence: List[Dict], reason: Optional[str], citation: Dict)
-# ---------------------------------------------------------------------------
+def _condition(
+    rule: str,
+    met: Optional[bool],
+    citation: Dict[str, Any],
+    reason: str,
+    evidence: Optional[List[Dict[str, Any]]] = None,
+    condition_type: str = "eligibility",
+) -> Dict[str, Any]:
+    """Build a consistent condition record. None means unknown, never 0 or False."""
+    return {
+        "rule": rule,
+        "met": met,
+        "reason": reason,
+        "evidence": evidence if evidence is not None else [_cite(citation)],
+        "citation": dict(citation),
+        "condition_type": condition_type,
+    }
+
+
+def _as_number(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number >= 0 else None
+
+
+def _parse_date(value: Any) -> Optional[date]:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return date.fromisoformat(value.strip()[:10])
+    except ValueError:
+        return None
+
+
+def _business_days_between(start: date, end: date) -> int:
+    """Count weekdays strictly after start and before end; no holiday calendar is assumed."""
+    if end <= start:
+        return 0
+    count = 0
+    cursor = date.fromordinal(start.toordinal() + 1)
+    while cursor < end:
+        if cursor.weekday() < 5:
+            count += 1
+        cursor = date.fromordinal(cursor.toordinal() + 1)
+    return count
+
+
+def _check_numeric_rule(
+    loan_details: Dict[str, Any],
+    field: str,
+    threshold: float,
+    comparator: str,
+    rule: str,
+    citation: Dict[str, Any],
+    display_name: str,
+) -> Dict[str, Any]:
+    value = _as_number(loan_details.get(field))
+    if value is None:
+        return _condition(
+            rule,
+            None,
+            citation,
+            f"Cannot assess {display_name}: '{field}' is missing or unavailable.",
+        )
+    passed = value >= threshold if comparator == "min" else value <= threshold
+    symbol = ">=" if comparator == "min" else "<="
+    reason = (
+        f"{display_name} is {value:g}; satisfies policy requirement ({symbol} {threshold:g})."
+        if passed
+        else f"{display_name} is {value:g}; does not meet policy requirement ({symbol} {threshold:g})."
+    )
+    return _condition(rule, passed, citation, reason)
 
 
 def _check_loan_age_rule(
     loan_details: Optional[Dict[str, Any]],
-) -> tuple[Optional[bool], List[Dict[str, Any]], Optional[str], Dict[str, Any]]:
-    """loan_modification_policy.pdf:1 — Loan must be ≥ 12 months old."""
-    if not loan_details:
-        return None, [], "loan_details not available", LOAN_MOD_AGE_CITATION
-
-    age = loan_details.get("age_months")
-    if age is None:
-        return None, [], "loan age not provided in loan_details", LOAN_MOD_AGE_CITATION
-
-    met = age >= 12
-    evidence = [_cite(LOAN_MOD_AGE_CITATION)] if met else [_cite(LOAN_MOD_AGE_CITATION)]
-    reason = None if met else f"Loan is {age} months old; minimum 12 months required per {LOAN_MOD_AGE_CITATION['passage']}"
-    return met, evidence, reason, LOAN_MOD_AGE_CITATION
+) -> Tuple[Optional[bool], List[Dict[str, Any]], str, Dict[str, Any]]:
+    details = loan_details or {}
+    result = _check_numeric_rule(
+        details, "age_months", 12, "min", "loan_age", LOAN_MOD_AGE_CITATION, "Loan age in months"
+    )
+    return result["met"], result["evidence"], result["reason"], LOAN_MOD_AGE_CITATION
 
 
 def _check_on_time_emi_rule(
     loan_details: Optional[Dict[str, Any]],
-) -> tuple[Optional[bool], List[Dict[str, Any]], Optional[str], Dict[str, Any]]:
-    """loan_modification_policy.pdf:1 — Customer must have made ≥ 12 on-time EMI payments."""
-    if not loan_details:
-        return None, [], "loan_details not available", LOAN_MOD_ON_TIME_EMI_CITATION
-
-    on_time = loan_details.get("on_time_emi_count", 0)
-    met = on_time >= 12
-    evidence = [_cite(LOAN_MOD_ON_TIME_EMI_CITATION)] if met else [_cite(LOAN_MOD_ON_TIME_EMI_CITATION)]
-    reason = (
-        None if met else f"Customer has {on_time} on-time EMIs; minimum 12 required per {LOAN_MOD_ON_TIME_EMI_CITATION['passage']}"
+) -> Tuple[Optional[bool], List[Dict[str, Any]], str, Dict[str, Any]]:
+    details = loan_details or {}
+    result = _check_numeric_rule(
+        details,
+        "on_time_emi_count",
+        12,
+        "min",
+        "on_time_emi_count",
+        LOAN_MOD_ON_TIME_EMI_CITATION,
+        "On-time EMI count",
     )
-    return met, evidence, reason, LOAN_MOD_ON_TIME_EMI_CITATION
+    return result["met"], result["evidence"], result["reason"], LOAN_MOD_ON_TIME_EMI_CITATION
 
 
 def _check_dti_rule(
     loan_details: Optional[Dict[str, Any]],
-) -> tuple[Optional[bool], List[Dict[str, Any]], Optional[str], Dict[str, Any]]:
-    """loan_modification_policy.pdf:1 — DTI ≤ 50% (fictional threshold)."""
-    if not loan_details:
-        return None, [], "loan_details not available", LOAN_MOD_DTI_CITATION
-
-    dti = loan_details.get("dti_ratio")
-    if dti is None:
-        return None, [], "DTI ratio not provided in loan_details", LOAN_MOD_DTI_CITATION
-
-    met = dti <= 50.0
-    evidence = [_cite(LOAN_MOD_DTI_CITATION)] if met else [_cite(LOAN_MOD_DTI_CITATION)]
-    reason = None if met else f"DTI ratio {dti}% exceeds 50% threshold per {LOAN_MOD_DTI_CITATION['passage']}"
-    return met, evidence, reason, LOAN_MOD_DTI_CITATION
+) -> Tuple[Optional[bool], List[Dict[str, Any]], str, Dict[str, Any]]:
+    details = loan_details or {}
+    result = _check_numeric_rule(
+        details,
+        "dti_ratio",
+        50,
+        "max",
+        "dti_ratio",
+        LOAN_MOD_DTI_CITATION,
+        "Debt-to-income ratio (%)",
+    )
+    return result["met"], result["evidence"], result["reason"], LOAN_MOD_DTI_CITATION
 
 
 def _check_payment_extension_rule(
     loan_details: Optional[Dict[str, Any]],
-) -> tuple[Optional[bool], List[Dict[str, Any]], Optional[str], Dict[str, Any]]:
-    """loan_modification_policy.pdf:1 — No more than 2 payment extensions in last 12 months."""
-    if not loan_details:
-        return None, [], "loan_details not available", LOAN_MOD_PAYMENT_EXT_CITATION
-
-    extensions = loan_details.get("payment_extensions_last_12m", 0)
-    met = extensions <= 2
-    evidence = [_cite(LOAN_MOD_PAYMENT_EXT_CITATION)] if met else [_cite(LOAN_MOD_PAYMENT_EXT_CITATION)]
-    reason = (
-        None if met else f"Customer has {extensions} payment extensions; maximum 2 allowed per {LOAN_MOD_PAYMENT_EXT_CITATION['passage']}"
+) -> Tuple[Optional[bool], List[Dict[str, Any]], str, Dict[str, Any]]:
+    details = loan_details or {}
+    result = _check_numeric_rule(
+        details,
+        "payment_extensions_last_12m",
+        2,
+        "max",
+        "payment_extensions",
+        LOAN_MOD_PAYMENT_EXT_CITATION,
+        "Payment extensions in the last 12 months",
     )
-    return met, evidence, reason, LOAN_MOD_PAYMENT_EXT_CITATION
+    return result["met"], result["evidence"], result["reason"], LOAN_MOD_PAYMENT_EXT_CITATION
 
 
 def _check_continuous_payment_history(
     loan_details: Optional[Dict[str, Any]],
-) -> tuple[Optional[bool], List[Dict[str, Any]], Optional[str], Dict[str, Any]]:
-    """deferral_policy.pdf:1 — Customer must have continuous payment history.
-
-    LIMITATION: The PDF does not define what "continuous" means. This flag
-    is returned as a best-effort check; the agent must report the gap.
-    """
-    if not loan_details:
-        return None, [], "loan_details not available", DEFERRAL_CONTINUOUS_CITATION
-
-    has_history = loan_details.get("has_continuous_payment_history")
-    if has_history is True:
-        met = True
-        evidence = [_cite(DEFERRAL_CONTINUOUS_CITATION)]
-        reason = None
-    elif has_history is False:
-        met = False
-        evidence = [_cite(DEFERRAL_CONTINUOUS_CITATION)]
-        reason = (
-            "Customer does not have continuous payment history per "
-            f"{DEFERRAL_CONTINUOUS_CITATION['passage']}. "
-            "No definition of 'continuous' found in the PDF — gap identified."
+) -> Tuple[Optional[bool], List[Dict[str, Any]], str, Dict[str, Any]]:
+    details = loan_details or {}
+    value = details.get("has_continuous_payment_history")
+    if value is True:
+        met, reason = (
+            True,
+            "The supplied loan data marks continuous payment history as present. "
+            "The policy does not define this term; employee review is still required.",
+        )
+    elif value is False:
+        met, reason = (
+            False,
+            "The supplied loan data marks continuous payment history as absent. "
+            "The policy does not define this term; employee review is required.",
         )
     else:
-        met = None  # unknown — treat as cannot determine for this condition
-        evidence = [
-            _cite(DEFERRAL_CONTINUOUS_CITATION),
-            {
-                "filename": "deferral_policy.pdf",
-                "page": 1,
-                "text": (
-                    "No definition of 'continuous payment history' found in the PDF. "
-                    "This is a limitation/gap. Final decisions belong to human employees."
-                ),
-            },
-        ]
-        reason = (
-            "Continuous payment history not specified in loan details. "
-            "No definition in PDF — gap identified per deferral_policy.pdf:1. "
-            "Final decisions belong to human employees."
+        met, reason = (
+            None,
+            "Continuous payment history cannot be determined. "
+            "The policy does not define what 'continuous' means, so no definition has been invented.",
         )
-    return met, evidence, reason, DEFERRAL_CONTINUOUS_CITATION
+    return met, [_cite(DEFERRAL_CONTINUOUS_CITATION)], reason, DEFERRAL_CONTINUOUS_CITATION
 
 
 def _check_deferral_max_consecutive(
     loan_details: Optional[Dict[str, Any]],
-) -> tuple[Optional[bool], List[Dict[str, Any]], Optional[str], Dict[str, Any]]:
-    """deferral_policy.pdf:1 — Max 3 consecutive monthly EMI payments can be deferred."""
-    if not loan_details:
-        return None, [], "loan_details not available", DEFERRAL_CONSECUTIVE_CITATION
-
-    consecutive = loan_details.get("consecutive_deferred", 0)
-    met = consecutive <= 3
-    evidence = [_cite(DEFERRAL_CONSECUTIVE_CITATION)] if met else [_cite(DEFERRAL_CONSECUTIVE_CITATION)]
-    reason = (
-        None if met else f"Customer has {consecutive} consecutive deferred EMIs; maximum 3 allowed per {DEFERRAL_CONSECUTIVE_CITATION['passage']}"
+) -> Tuple[Optional[bool], List[Dict[str, Any]], str, Dict[str, Any]]:
+    details = loan_details or {}
+    result = _check_numeric_rule(
+        details,
+        "consecutive_deferred",
+        3,
+        "max",
+        "deferral_max_consecutive",
+        DEFERRAL_CONSECUTIVE_CITATION,
+        "Consecutive deferred monthly EMIs",
     )
-    return met, evidence, reason, DEFERRAL_CONSECUTIVE_CITATION
+    return result["met"], result["evidence"], result["reason"], DEFERRAL_CONSECUTIVE_CITATION
 
 
 def _check_deferral_max_total(
     loan_details: Optional[Dict[str, Any]],
-) -> tuple[Optional[bool], List[Dict[str, Any]], Optional[str], Dict[str, Any]]:
-    """deferral_policy.pdf:1 — Max 2 deferrals allowed per loan term."""
-    if not loan_details:
-        return None, [], "loan_details not available", DEFERRAL_MAX_TOTAL_CITATION
-
-    total = loan_details.get("total_deferrals", 0)
-    met = total <= 2
-    evidence = [_cite(DEFERRAL_MAX_TOTAL_CITATION)] if met else [_cite(DEFERRAL_MAX_TOTAL_CITATION)]
-    reason = (
-        None if met else f"Customer has {total} total deferrals; maximum 2 allowed per loan term per {DEFERRAL_MAX_TOTAL_CITATION['passage']}"
+) -> Tuple[Optional[bool], List[Dict[str, Any]], str, Dict[str, Any]]:
+    details = loan_details or {}
+    result = _check_numeric_rule(
+        details,
+        "total_deferrals",
+        2,
+        "max",
+        "deferral_max_total",
+        DEFERRAL_MAX_TOTAL_CITATION,
+        "Total deferrals in the loan term",
     )
-    return met, evidence, reason, DEFERRAL_MAX_TOTAL_CITATION
+    return result["met"], result["evidence"], result["reason"], DEFERRAL_MAX_TOTAL_CITATION
 
 
 def _check_payment_date_change_frequency(
     loan_details: Optional[Dict[str, Any]],
-) -> tuple[Optional[bool], List[Dict[str, Any]], Optional[str], Dict[str, Any]]:
-    """payment_date_change_policy.pdf:1 — Payment date can be changed once every 6 months."""
-    if not loan_details:
-        return None, [], "loan_details not available", PDC_FREQUENCY_CITATION
-
-    last_change = loan_details.get("last_payment_date_change_monthsago")
-    # If no prior change, assume eligible for frequency rule
-    if last_change is None:
-        met = True
-        reason = None
-    else:
-        met = last_change >= 6
-    evidence = [_cite(PDC_FREQUENCY_CITATION)]
-    reason = (
-        None
-        if met
-        else f"Must wait {6 - last_change} more months before next change; last change was {last_change} months ago per {PDC_FREQUENCY_CITATION['passage']}"
+) -> Tuple[Optional[bool], List[Dict[str, Any]], str, Dict[str, Any]]:
+    details = loan_details or {}
+    result = _check_numeric_rule(
+        details,
+        "last_payment_date_change_monthsago",
+        6,
+        "min",
+        "payment_date_change_frequency",
+        PDC_FREQUENCY_CITATION,
+        "Months since the previous payment-date change",
     )
-    return met, evidence, reason, PDC_FREQUENCY_CITATION
+    return result["met"], result["evidence"], result["reason"], PDC_FREQUENCY_CITATION
 
 
 def _check_new_date_min_gap(
     loan_details: Optional[Dict[str, Any]],
-) -> tuple[Optional[bool], List[Dict[str, Any]], Optional[str], Dict[str, Any]]:
-    """payment_date_change_policy.pdf:1 — New date must be at least 15 days after original due date.
-
-    This IS an eligibility condition: the new payment date must be at least
-    15 days after the current due date. If dates are available, calculate the
-    gap and determine eligibility. If dates unavailable, return None.
-    """
-    if not loan_details:
-        return None, [], "loan_details not available", PDC_NEW_DATE_CITATION
-
-    # Check if we have both dates to calculate the gap
-    current_due_date = loan_details.get("current_due_date")
-    requested_new_date = loan_details.get("requested_new_due_date")
-
-    if current_due_date is None or requested_new_date is None:
-        # Cannot determine without both dates
-        evidence = [_cite(PDC_NEW_DATE_CITATION)]
+) -> Tuple[Optional[bool], List[Dict[str, Any]], str, Dict[str, Any]]:
+    details = loan_details or {}
+    original_due = _parse_date(details.get("original_due_date") or details.get("current_due_date"))
+    requested_new = _parse_date(details.get("requested_new_date") or details.get("requested_new_due_date"))
+    if original_due is None or requested_new is None:
+        met = None
+        reason = "Cannot assess the 15-day new-date rule: original_due_date and requested_new_date are required."
+    else:
+        gap = (requested_new - original_due).days
+        met = gap >= 15
         reason = (
-            "15-day minimum gap rule per "
-            f"{PDC_NEW_DATE_CITATION['passage']}; "
-            "cannot evaluate without current_due_date and requested_new_due_date."
+            f"Requested new date is {gap} calendar days after the original due date; "
+            "policy requires at least 15 days."
         )
-        return None, [_cite(PDC_NEW_DATE_CITATION)], reason, PDC_NEW_DATE_CITATION
-
-    # Calculate gap in days
-    try:
-        current = datetime.strptime(current_due_date, "%Y-%m-%d")
-        requested = datetime.strptime(requested_new_date, "%Y-%m-%d")
-    except (ValueError, TypeError) as e:
-        evidence = [_cite(PDC_NEW_DATE_CITATION)]
-        reason = (
-            f"Could not parse dates: {e}. "
-            f"15-day minimum gap rule per {PDC_NEW_DATE_CITATION['passage']}; "
-            "cannot evaluate without valid dates."
-        )
-        return None, [_cite(PDC_NEW_DATE_CITATION)], reason, PDC_NEW_DATE_CITATION
-
-    gap_days = (requested - current).days
-
-    met = gap_days >= 15
-    evidence = [_cite(PDC_NEW_DATE_CITATION)]
-    reason = None if met else (
-        f"New date is only {gap_days} days after current due date; "
-        f"minimum 15 days required per {PDC_NEW_DATE_CITATION['passage']}"
-    )
     return met, [_cite(PDC_NEW_DATE_CITATION)], reason, PDC_NEW_DATE_CITATION
 
 
 def _check_request_advance(
     loan_details: Optional[Dict[str, Any]],
-) -> tuple[Optional[bool], List[Dict[str, Any]], Optional[str], Dict[str, Any]]:
-    """payment_date_change_policy.pdf:1 — Change must be requested at least 5 business days before due date.
-
-    This is evaluated when dates are available. If dates available, calculates
-    business days. Otherwise returns None (unknown).
-    """
-    if not loan_details:
-        return None, [], "loan_details not available", PDC_REQUEST_CITATION
-
-    # Check if we have both dates to calculate business days
-    request_date = loan_details.get("request_submission_date")
-    due_date = loan_details.get("current_due_date")
-
+) -> Tuple[Optional[bool], List[Dict[str, Any]], str, Dict[str, Any]]:
+    details = loan_details or {}
+    request_date = _parse_date(details.get("request_date") or details.get("request_submission_date"))
+    due_date = _parse_date(details.get("original_due_date") or details.get("current_due_date"))
     if request_date is None or due_date is None:
-        # Cannot determine without dates
-        evidence = [_cite(PDC_REQUEST_CITATION)]
+        met = None
+        reason = "Cannot assess the 5-business-day request timeline: request_date and original_due_date are required."
+    else:
+        weekdays = _business_days_between(request_date, due_date)
+        met = weekdays >= 5
         reason = (
-            "5-business-day advance request requirement per "
-            f"{PDC_REQUEST_CITATION['passage']}; "
-            "cannot evaluate without request_submission_date and current_due_date."
+            f"There are {weekdays} weekdays strictly between request_date and original_due_date. "
+            "Weekends are excluded; no holiday calendar was supplied, so public-holiday treatment remains unverified."
         )
-        return None, [_cite(PDC_REQUEST_CITATION)], reason, PDC_REQUEST_CITATION
-
-    try:
-        req_date = datetime.strptime(request_date, "%Y-%m-%d")
-        due = datetime.strptime(due_date, "%Y-%m-%d")
-
-        # Count business days between request and due date (exclusive of due date)
-        business_days = 0
-        current = req_date
-        while current < due:
-            if current.weekday() < 5:  # Mon-Fri
-                business_days += 1
-            current += timedelta(days=1)
-
-    except (ValueError, TypeError) as e:
-        evidence = [_cite(PDC_REQUEST_CITATION)]
-        reason = f"Could not parse dates: {e}. Cannot evaluate 5-business-day rule."
-        return None, [_cite(PDC_REQUEST_CITATION)], reason, PDC_REQUEST_CITATION
-
-    met = business_days >= 5
-    evidence = [_cite(PDC_REQUEST_CITATION)]
-    reason = None if met else (
-        f"Request submitted only {business_days} business days before due date; "
-        f"minimum 5 business days required per {PDC_REQUEST_CITATION['passage']}"
-    )
     return met, [_cite(PDC_REQUEST_CITATION)], reason, PDC_REQUEST_CITATION
 
 
 def _check_max_total_changes(
     loan_details: Optional[Dict[str, Any]],
-) -> tuple[Optional[bool], List[Dict[str, Any]], Optional[str], Dict[str, Any]]:
-    """payment_date_change_policy.pdf:1 — Maximum 3 date changes allowed per loan term."""
-    if not loan_details:
-        return None, [], "loan_details not available", PDC_MAX_CHANGES_CITATION
-
-    total_changes = loan_details.get("total_payment_date_changes", 0)
-    met = total_changes <= 3
-    evidence = [_cite(PDC_MAX_CHANGES_CITATION)] if met else [_cite(PDC_MAX_CHANGES_CITATION)]
-    reason = (
-        None if met else f"Customer has {total_changes} date changes; maximum 3 allowed per loan term per {PDC_MAX_CHANGES_CITATION['passage']}"
+) -> Tuple[Optional[bool], List[Dict[str, Any]], str, Dict[str, Any]]:
+    details = loan_details or {}
+    result = _check_numeric_rule(
+        details,
+        "total_payment_date_changes",
+        3,
+        "max",
+        "max_total_date_changes",
+        PDC_MAX_CHANGES_CITATION,
+        "Payment-date changes in the loan term",
     )
-    return met, evidence, reason, PDC_MAX_CHANGES_CITATION
+    return result["met"], result["evidence"], result["reason"], PDC_MAX_CHANGES_CITATION
 
 
 def _check_documentary_evidence(
     loan_details: Optional[Dict[str, Any]],
-) -> tuple[Optional[bool], List[Dict[str, Any]], Optional[str], Dict[str, Any]]:
-    """payment_change_explanations.pdf:1 — Each reason must be supported by documentary evidence."""
-    if not loan_details:
-        return None, [], "loan_details not available", PCE_DOC_EVIDENCE_CITATION
-
-    has_evidence = loan_details.get("payment_change_evidence")
-    met = has_evidence is True if has_evidence is not None else None
-    evidence = [_cite(PCE_DOC_EVIDENCE_CITATION)] if (met is True) else []
-    if met is False:
-        evidence = [_cite(PCE_DOC_EVIDENCE_CITATION)]
-    elif met is None:
-        evidence = [
-            _cite(PCE_DOC_EVIDENCE_CITATION),
-            {
-                "filename": "payment_change_explanations.pdf",
-                "page": 1,
-                "text": (
-                    "Documentary evidence requirement not specified. "
-                    "Gap identified per payment_change_explanations.pdf:1."
-                ),
-            },
-        ]
-    reason = (
-        None
-        if met is True
-        else ("Documentary evidence required per payment_change_explanations.pdf:1" if met is False else "Evidence requirement not specified")
-    )
-    return met, evidence, reason, PCE_DOC_EVIDENCE_CITATION
+) -> Tuple[Optional[bool], List[Dict[str, Any]], str, Dict[str, Any]]:
+    details = loan_details or {}
+    value = details.get("payment_change_evidence")
+    if value is True:
+        met, reason = True, "The supplied loan data indicates documentary evidence is present."
+    elif value is False:
+        met, reason = False, "The supplied loan data indicates documentary evidence is absent."
+    else:
+        met, reason = None, "Documentary evidence status is not available in the supplied loan data."
+    return met, [_cite(PCE_DOC_EVIDENCE_CITATION)], reason, PCE_DOC_EVIDENCE_CITATION
 
 
-def _check_advance_notice(
-    loan_details: Optional[Dict[str, Any]],
-) -> tuple[Optional[bool], List[Dict[str, Any]], Optional[str], Dict[str, Any]]:
-    """payment_change_explanations.pdf:1 — Customer must be informed 15 days in advance.
-
-    NOTE: This is a notification/process requirement, NOT an automatic eligibility condition.
-    """
-    if not loan_details:
-        return None, [], "loan_details not available", PCE_ADVANCE_NOTICE_CITATION
-
-    evidence = [_cite(PCE_ADVANCE_NOTICE_CITATION)]
-    reason = (
-        "15-day advance notice requirement per "
-        f"{PCE_ADVANCE_NOTICE_CITATION['passage']}; noted as process requirement, "
-        "not automatic eligibility condition."
-    )
-    return True, evidence, reason, PCE_ADVANCE_NOTICE_CITATION
-
-
-def _check_banking_compliance_placeholder(
-    loan_details: Optional[Dict[str, Any]],
-) -> tuple[Optional[bool], List[Dict[str, Any]], Optional[str], Dict[str, Any]]:
-    """payment_change_explanations.pdf:1 — Banking compliance (fictional, no actual regulations).
-
-    Per the PDF: 'All changes must comply with applicable banking regulations (fictional – not actual regulations)'.
-    The agent MUST NOT implement actual regulatory checks. This is a placeholder citation only.
-    """
-    evidence = [_cite(PCE_BANKING_COMPLIANCE_CITATION)]
-    reason = (
-        "Banking compliance cited per payment_change_explanations.pdf:1, "
-        "but the passage states these are fictional regulations — not actual. "
-        "No regulatory checks implemented. Final decisions belong to human employees."
-    )
-    return True, evidence, reason, PCE_BANKING_COMPLIANCE_CITATION
-
-
-# ---------------------------------------------------------------------------
-# Document checklist generation from required_documents_policy.pdf
-# ---------------------------------------------------------------------------
-
-
-def _generate_document_checklist_from_policy() -> Dict[str, List[Dict[str, Any]]]:
-    """Generate document checklist from actual required_documents_policy.pdf passages.
-
-    Returns required document categories with submitted=False and verified=False
-    since no actual submission data exists (per policy: 'Documents submitted via portal
-    or in-branch (fictional process)' — does not confirm actual submission records).
-    """
+def _generate_document_checklist_from_policy() -> Dict[str, Any]:
+    """Return the nine document categories and four process notes from required_documents_policy.pdf."""
+    document_specs = [
+        ("Customer ID proof", "Aadhaar/PAN copy; the policy explicitly calls this a fictional example, not a universal requirement.", DOC_CUSTOMER_ID_CITATION, "conditional_example"),
+        ("Address proof", "Utility bill or bank statement.", DOC_ADDRESS_PROOF_CITATION, "listed"),
+        ("Latest 3 months salary slips", "Not universally applicable to self-employed customers.", DOC_SALARY_SLIPS_CITATION, "conditional_by_employment_type"),
+        ("Form 16 / IT return acknowledgment", "Income document listed in the fictional policy.", DOC_FORM_16_CITATION, "listed"),
+        ("Bank statement showing income flow", "Income-flow document listed in the fictional policy.", DOC_BANK_STATEMENT_CITATION, "listed"),
+        ("Current loan statement", "Loan document listed in the fictional policy.", DOC_LOAN_STATEMENT_CITATION, "listed"),
+        ("EMI payment history", "Payment-history document listed in the fictional policy.", DOC_EMI_HISTORY_CITATION, "listed"),
+        ("Property documents", "Only if the loan is secured.", DOC_PROPERTY_DOCS_CITATION, "conditional_if_secured"),
+        ("Valuation report", "Only if a valuation report is required.", DOC_VALUATION_REPORT_CITATION, "conditional_if_required"),
+    ]
+    required_docs = []
+    for category, description, citation, applicability in document_specs:
+        required_docs.append({
+            "category": category,
+            "description": description,
+            "applicability": applicability,
+            "submitted": None,
+            "verified": None,
+            "status": "not_checked",
+            "citation": _cite(citation),
+            "reason": "Submission and verification status are unknown because no actual document-submission records were supplied.",
+        })
+    process_specs = [
+        ("Submission channel", DOC_SUBMISSION_PROCESS_CITATION, "The policy describes portal or in-branch submission; this does not prove a submission occurred."),
+        ("Verification timeline", DOC_VERIFICATION_TIMELINE_CITATION, "The five-business-day timeline is a fictional process note, not proof that verification occurred."),
+        ("Missing-document communication", DOC_MISSING_COMMUNICATION_CITATION, "The policy describes communication of missing documents; no communication record was supplied."),
+        ("Expired-document resubmission", DOC_EXPIRY_CITATION, "The policy states documents older than six months require resubmission; actual document dates were not supplied."),
+    ]
     return {
-        "required_docs": [
-            {
-                "category": "Customer ID proof",
-                "description": "Aadhaar/PAN card copy (fictional example, not universal mandatory requirement per required_documents_policy.pdf:1)",
-                "submitted": False,
-                "verified": False,
-                "citation": _cite(DOC_CUSTOMER_ID_CITATION),
-                "reason": "Required per policy; fictional example — not universally mandatory",
-            },
-            {
-                "category": "Address proof",
-                "description": "Utility bill, bank statement per required_documents_policy.pdf:1",
-                "submitted": False,
-                "verified": False,
-                "citation": _cite(DOC_ADDRESS_PROOF_CITATION),
-                "reason": "Required per policy",
-            },
-            {
-                "category": "Income verification — salary slips",
-                "description": "Latest 3 months salary slips (fictional list — not universal for self-employed per required_documents_policy.pdf:1)",
-                "submitted": False,
-                "verified": False,
-                "citation": _cite(DOC_SALARY_SLIPS_CITATION),
-                "reason": "Required per policy; not universal for self-employed",
-            },
-            {
-                "category": "Income verification — Form 16/IT return",
-                "description": "Form 16 / IT return acknowledgment per required_documents_policy.pdf:1",
-                "submitted": False,
-                "verified": False,
-                "citation": _cite(DOC_FORM_16_CITATION),
-                "reason": "Required per policy",
-            },
-            {
-                "category": "Income verification — bank statement",
-                "description": "Bank statement showing income flow per required_documents_policy.pdf:1",
-                "submitted": False,
-                "verified": False,
-                "citation": _cite(DOC_BANK_STATEMENT_CITATION),
-                "reason": "Required per policy",
-            },
-            {
-                "category": "Loan-related — current loan statement",
-                "description": "Current loan statement per required_documents_policy.pdf:1",
-                "submitted": False,
-                "verified": False,
-                "citation": _cite(DOC_LOAN_STATEMENT_CITATION),
-                "reason": "Required per policy",
-            },
-            {
-                "category": "Loan-related — EMI payment history",
-                "description": "EMI payment history per required_documents_policy.pdf:1",
-                "submitted": False,
-                "verified": False,
-                "citation": _cite(DOC_EMI_HISTORY_CITATION),
-                "reason": "Required per policy",
-            },
-            {
-                "category": "Collateral — property documents",
-                "description": "If loan secured: property documents per required_documents_policy.pdf:1 (fictional – only if secured)",
-                "submitted": False,
-                "verified": False,
-                "citation": _cite(DOC_PROPERTY_DOCS_CITATION),
-                "reason": "Required if loan is secured; conditional per policy",
-            },
-            {
-                "category": "Collateral — valuation report",
-                "description": "If required: valuation report per required_documents_policy.pdf:1 (fictional — only if required)",
-                "submitted": False,
-                "verified": False,
-                "citation": _cite(DOC_VALUATION_REPORT_CITATION),
-                "reason": "Required if valuation needed; conditional per policy",
-            },
+        "required_docs": required_docs,
+        "submitted_docs": [],
+        "missing_docs": [],
+        "process_requirements": [
+            {"requirement": name, "citation": _cite(citation), "note": note, "status": "not_verified"}
+            for name, citation, note in process_specs
         ],
-        "submitted_docs": [],  # No submission data available (per PDF: process described but not confirmed)
-        "missing_docs": [],  # Will be populated if customer provides doc IDs
         "explanation": (
-            "Document requirements derived from required_documents_policy.pdf (Page 1). "
-            "Each category is cited with its verbatim passage. "
-            "Documents listed are required per policy; submission status is pending customer data. "
-            "Verification status cannot be claimed without actual submission records — per the policy, "
-            "'Documents submitted via portal or in-branch (fictional process)' does not confirm "
-            "actual submission records. Final decisions belong to human employees."
+            "The checklist separates nine document categories from four process/timeline passages in "
+            "required_documents_policy.pdf (Page 1). These are fictional demonstration-policy statements. "
+            "No submission or verification status is asserted because no document records were supplied. "
+            + HUMAN_DECISION_NOTE
         ),
     }
 
 
-# ---------------------------------------------------------------------------
-# Condition Recording Helpers
-# ---------------------------------------------------------------------------
+def _extract_policy_findings(policy_evidence: Any) -> Tuple[List[Dict[str, Any]], bool]:
+    if not isinstance(policy_evidence, dict):
+        return [], False
+    if bool(policy_evidence.get("no_evidence")) or bool(policy_evidence.get("escalation_required")):
+        return [], False
+    raw = policy_evidence.get("passages")
+    if raw is None:
+        raw = policy_evidence.get("results")
+    if not isinstance(raw, list):
+        raw = []
+    findings: List[Dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        finding = dict(item)
+        if "text" not in finding and isinstance(finding.get("page_content"), str):
+            finding["text"] = finding["page_content"]
+        if finding.get("filename") and finding.get("page"):
+            findings.append(finding)
+    return findings, bool(findings)
 
-def add_condition(
-    rule_name: str,
-    met: Optional[bool],
-    evidence: List[Dict[str, Any]],
-    reason: Optional[str],
-    citation: Dict[str, Any],
-    condition_type: str = "eligibility",
-) -> None:
-    """Record a condition result (met=True/False/None) with explicit type."""
-    cond = {
-        "rule": rule_name,
-        "met": met,
-        "evidence": evidence,
-        "reason": reason,
-        "citation": citation,
-        "condition_type": condition_type,  # "eligibility" or "informational"
+
+def _build_result(
+    status: str,
+    met_conditions: List[Dict[str, Any]],
+    unmet_conditions: List[Dict[str, Any]],
+    unknown_conditions: List[Dict[str, Any]],
+    policy_findings: List[Dict[str, Any]],
+    missing_information: List[str],
+    explanation: str,
+    informational_findings: Optional[List[Dict[str, Any]]] = None,
+    checklist: Optional[Dict[str, Any]] = None,
+    escalation_required: bool = False,
+) -> Dict[str, Any]:
+    return {
+        "eligibility_status": status,
+        "met_conditions": met_conditions,
+        "unmet_conditions": unmet_conditions,
+        "unknown_conditions": unknown_conditions,
+        "informational_findings": informational_findings or [],
+        "policy_findings": policy_findings,
+        "document_checklist": checklist if checklist is not None else _generate_document_checklist_from_policy(),
+        "missing_information": missing_information,
+        "escalation_required": escalation_required,
+        "explanation": explanation,
     }
-    if met is True:
-        met_conditions.append(cond)
-    else:  # False or None (unknown) both go to unmet_conditions
-        unmet_conditions.append(cond)
-
-
-def add_informational(
-    rule_name: str,
-    met: Optional[bool],
-    evidence: List[Dict[str, Any]],
-    reason: Optional[str],
-    citation: Dict[str, Any],
-) -> None:
-    """Record an informational/process finding that doesn't affect eligibility."""
-    cond = {
-        "rule": rule_name,
-        "met": met,
-        "evidence": evidence,
-        "reason": reason,
-        "citation": citation,
-        "condition_type": "informational",
-    }
-    # Informational findings always go to met_conditions but won't affect eligibility
-    met_conditions.append(cond)
-
-
-# ---------------------------------------------------------------------------
-# Main: assess_eligibility
-# ---------------------------------------------------------------------------
 
 
 def assess_eligibility(
     request_type: str,
     customer_id: str,
     loan_id: Optional[str] = None,
+    supplied_loan_data: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Assess eligibility for a customer loan servicing request.
+    """Assess eligibility using retrieved account data and cited fictional policy rules.
 
-    Uses actual mock customer/loan data and evidence from existing fictional
-    policy PDFs. Eligibility rules are implemented as code citing specific
-    policy passages. No policy content is invented.
-
-    Key behaviours (per corrected interpretations):
-
-    1. Customer ID proof is explicitly a fictional example, not a universal mandatory requirement.
-    2. Salary slips are not universally applicable to self-employed customers.
-    3. Continuous payment history has no definition in the PDF — gap identified, not invented.
-    4. The 15-day advance notification rule is a notification/process requirement, not an automatic eligibility condition.
-    5. The banking compliance passage does not specify actual regulations — no invented regulatory checks.
-    6. The five-business-day verification timeline does not prove that a document was submitted or verified.
-    7. Every policy finding cites exact PDF filename, page number, and verbatim passage.
-    8. Missing customer or loan data produces CANNOT_DETERMINE, not assumed eligible/ineligible.
-    9. Human employees retain final approval and rejection authority.
-
-    Parameters:
-    - request_type: One of the 5 official request types
-    - customer_id: Customer identifier
-    - loan_id: Optional loan identifier
-
-    Returns:
-    - Dict with structured findings:
-        - eligibility_status: "eligible" | "ineligible" | "cannot_determine"
-        - met_conditions: List of met conditions with evidence and PDF citations
-        - unmet_conditions: List of unmet conditions with reasons and PDF citations
-        - policy_findings: Retrieved policy passages with exact references
-        - document_checklist: Required documents from policy (submitted/verified only if data exists)
-        - missing_information: What data is needed to complete the assessment
-        - explanation: Evidence-backed explanation with policy references
+    Produces evidence-backed findings only; never approves or rejects requests.
+    Missing values remain unknown (None), never silently converted to 0 or False.
     """
-    # ---- Input validation ----
     if request_type not in VALID_REQUEST_TYPES:
-        return {
-            "eligibility_status": "cannot_determine",
-            "met_conditions": [],
-            "unmet_conditions": [],
-            "policy_findings": [],
-            "document_checklist": {
-                "required_docs": [],
-                "submitted_docs": [],
-                "missing_docs": [],
-                "explanation": (
-                    f"Invalid request type: {request_type}. "
-                    "Must be one of: payment_change, payment_deferral, payment_date_change, "
-                    "loan_modification, documents_needed. "
-                    "Final decisions belong to human employees."
-                ),
-            },
-            "missing_information": [f"Invalid request type: {request_type}"],
-            "explanation": (
-                f"Invalid request type: {request_type}. "
-                "Final decisions belong to human employees."
-            ),
-        }
-
-    if not customer_id or not customer_id.strip():
-        return {
-            "eligibility_status": "cannot_determine",
-            "met_conditions": [],
-            "unmet_conditions": [],
-            "policy_findings": [],
-            "document_checklist": _generate_document_checklist_from_policy(),
-            "missing_information": ["customer_id: customer identifier required"],
-            "explanation": "Customer ID is required for eligibility assessment. Final decisions belong to human employees.",
-        }
-
-    # ---- Retrieve policy evidence via Policy Agent RAG ----
-    policy_evidence = policy_retrieve_policy(
-        query=f"{request_type} eligibility criteria",
-        request_type=request_type,
-    )
-
-    # ---- Retrieve customer/loan data via Account Investigator ----
-    investigation = investigate_request(
-        request_type=request_type,
-        customer_id=customer_id,
-        loan_id=loan_id,
-    )
-
-    customer_profile = investigation.get("customer_profile", {})
-    loan_details = investigation.get("loan_details", {})
-    payment_history = investigation.get("payment_history", [])
-    missing_info = investigation.get("missing_information", [])
-
-    # ---- Build policy findings list from RAG results ----
-    policy_findings = policy_evidence.get("passages", [])
-    # Ensure each finding has filename/page; add defaults if missing
-    for finding in policy_findings:
-        if "filename" not in finding:
-            finding["filename"] = "unknown"
-        if "page" not in finding:
-            finding["page"] = 0
-
-    # ---- Request-type-specific rule checking ----
-    met_conditions: List[Dict[str, Any]] = []
-    unmet_conditions: List[Dict[str, Any]] = []
-
-    # Helper to add conditions
-    def add_condition(
-        rule_name: str,
-        met: Optional[bool],
-        evidence: List[Dict],
-        reason: Optional[str],
-        citation: Dict[str, Any],
-        condition_type: str = "eligibility",
-    ) -> None:
-        """Record a condition result (met=True/False/None) with explicit type."""
-        cond = {
-            "rule": rule_name,
-            "met": met,
-            "evidence": evidence,
-            "reason": reason,
-            "citation": citation,
-            "condition_type": condition_type,  # "eligibility" or "informational"
-        }
-        if met is True:
-            met_conditions.append(cond)
-        else:  # False or None (unknown) both go to unmet_conditions
-            unmet_conditions.append(cond)
-
-
-    def add_informational(
-        rule_name: str,
-        met: Optional[bool],
-        evidence: List[Dict[str, Any]],
-        reason: Optional[str],
-        citation: Dict[str, Any],
-    ) -> None:
-        """Record an informational/process finding that doesn't affect eligibility."""
-        cond = {
-            "rule": rule_name,
-            "met": met,
-            "evidence": evidence,
-            "reason": reason,
-            "citation": citation,
-            "condition_type": "informational",
-        }
-        met_conditions.append(cond)
-
-
-    # ---- loan_modification rules ----
-    if request_type == "loan_modification":
-        if not loan_details:
-            # Cannot assess without loan data
-            missing_info.append(
-                "loan_details: required for loan_modification eligibility assessment per loan_modification_policy.pdf:1"
-            )
-            return {
-                "eligibility_status": "cannot_determine",
-                "met_conditions": met_conditions,
-                "unmet_conditions": unmet_conditions,
-                "policy_findings": policy_findings,
-                "document_checklist": _generate_document_checklist_from_policy(),
-                "missing_information": missing_info,
-                "explanation": (
-                    "Cannot determine loan modification eligibility: loan details not available. "
-                    "Required data per loan_modification_policy.pdf:1 not provided. "
-                    "Final decisions belong to human employees."
-                ),
-            }
-
-        # Apply each rule
-        met, evidence, reason, citation = _check_loan_age_rule(loan_details)
-        add_condition("loan_age", met, evidence, reason, citation, "eligibility")
-
-        met, evidence, reason, citation = _check_on_time_emi_rule(loan_details)
-        add_condition("on_time_emi_count", met, evidence, reason, citation, "eligibility")
-
-        met, evidence, reason, citation = _check_dti_rule(loan_details)
-        add_condition("dti_ratio", met, evidence, reason, citation, "eligibility")
-
-        met, evidence, reason, citation = _check_payment_extension_rule(loan_details)
-        add_condition("payment_extensions", met, evidence, reason, citation, "eligibility")
-
-
-    # ---- payment_deferral rules ----
-    elif request_type == "payment_deferral":
-        if not loan_details:
-            missing_info.append(
-                "loan_details: required for payment_deferral eligibility assessment per deferral_policy.pdf:1"
-            )
-            return {
-                "eligibility_status": "cannot_determine",
-                "met_conditions": met_conditions,
-                "unmet_conditions": unmet_conditions,
-                "policy_findings": policy_findings,
-                "document_checklist": _generate_document_checklist_from_policy(),
-                "missing_information": missing_info,
-                "explanation": (
-                    "Cannot determine payment deferral eligibility: loan details not available. "
-                    "Required data per deferral_policy.pdf:1 not provided. "
-                    "Final decisions belong to human employees."
-                ),
-            }
-
-        # Continuous payment history (with gap limitation)
-        met, ev, reason, cit = _check_continuous_payment_history(loan_details)
-        if met is True:
-            add_condition("continuous_payment_history", True, ev, reason, cit, "eligibility")
-        elif met is False:
-            add_condition("continuous_payment_history", False, ev, reason, cit, "eligibility")
-        else:  # None — unknown
-            # Report as a limitation; do not mark met or unmet, just flag
-            unmet_conditions.append({
-                "rule": "continuous_payment_history",
-                "met": None,
-                "evidence": ev,
-                "reason": reason,
-                "citation": cit,
-                "condition_type": "eligibility",
-                "limitation": "No definition of 'continuous' found in deferral_policy.pdf:1 — gap identified.",
-            })
-
-        met, ev, reason, cit = _check_deferral_max_consecutive(loan_details)
-        add_condition("deferral_max_consecutive", met, ev, reason, cit, "eligibility")
-
-        met, ev, reason, cit = _check_deferral_max_total(loan_details)
-        add_condition("deferral_max_total", met, ev, reason, cit, "eligibility")
-
-
-    # ---- payment_date_change rules ----
-    elif request_type == "payment_date_change":
-        if not loan_details:
-            missing_info.append(
-                "loan_details: required for payment_date_change eligibility assessment per payment_date_change_policy.pdf:1"
-            )
-            return {
-                "eligibility_status": "cannot_determine",
-                "met_conditions": met_conditions,
-                "unmet_conditions": unmet_conditions,
-                "policy_findings": policy_findings,
-                "document_checklist": _generate_document_checklist_from_policy(),
-                "missing_information": missing_info,
-                "explanation": (
-                    "Cannot determine payment date change eligibility: loan details not available. "
-                    "Final decisions belong to human employees."
-                ),
-            }
-
-        met, ev, reason, cit = _check_payment_date_change_frequency(loan_details)
-        add_condition("payment_date_change_frequency", met, ev, reason, cit, "eligibility")
-
-        # New date min gap — eligibility condition
-        met, ev, reason, cit = _check_new_date_min_gap(loan_details)
-        add_condition("new_date_min_gap", met, ev, reason, cit, "eligibility")
-
-        # Request advance — process rule, informational
-        met, ev, reason, cit = _check_request_advance(loan_details)
-        met_conditions.append({
-            "rule": "request_advance_process_rule",
-            "met": met,
-            "evidence": ev,
-            "reason": reason,
-            "citation": cit,
-            "condition_type": "informational",
-        })
-
-        met, ev, reason, cit = _check_max_total_changes(loan_details)
-        add_condition("max_total_date_changes", met, ev, reason, cit, "eligibility")
-
-
-    # ---- payment_change rules ----
-    elif request_type == "payment_change":
-        if not loan_details:
-            missing_info.append(
-                "loan_details: required for payment_change eligibility assessment per payment_change_explanations.pdf:1"
-            )
-            return {
-                "eligibility_status": "cannot_determine",
-                "met_conditions": met_conditions,
-                "unmet_conditions": unmet_conditions,
-                "policy_findings": policy_findings,
-                "document_checklist": _generate_document_checklist_from_policy(),
-                "missing_information": missing_info,
-                "explanation": (
-                    "Cannot determine payment change eligibility: loan details not available. "
-                    "Final decisions belong to human employees."
-                ),
-            }
-
-        met, ev, reason, cit = _check_documentary_evidence(loan_details)
-        if met is True:
-            add_condition("documentary_evidence", True, ev, reason, cit, "eligibility")
-        elif met is False:
-            add_condition("documentary_evidence", False, ev, reason, cit, "eligibility")
-        else:  # None — unknown
-            add_condition("documentary_evidence", None, ev, reason, cit, "eligibility")
-
-        met, ev, reason, cit = _check_advance_notice(loan_details)
-        # Advance notice is a process requirement, informational
-        met_conditions.append({
-            "rule": "advance_notice_process_requirement",
-            "met": met,
-            "evidence": ev,
-            "reason": reason,
-            "citation": cit,
-            "condition_type": "informational",
-        })
-
-        # Banking compliance — placeholder citation only, informational
-        met, ev, reason, cit = _check_banking_compliance_placeholder(loan_details)
-        met_conditions.append({
-            "rule": "banking_compliance_fictional_citation",
-            "met": met,
-            "evidence": ev,
-            "reason": reason,
-            "citation": cit,
-            "condition_type": "informational",
-        })
-
-
-    # ---- documents_needed — early return with checklist ----
-    elif request_type == "documents_needed":
-        checklist = _generate_document_checklist_from_policy()
-        return {
-            "eligibility_status": "cannot_determine",  # Not an eligibility determination per se
-            "met_conditions": met_conditions,
-            "unmet_conditions": unmet_conditions,
-            "policy_findings": policy_findings,
-            "document_checklist": checklist,
-            "missing_information": missing_info,
-            "explanation": checklist["explanation"],
-        }
-
-
-    # ---------------------------------------------------------------------------
-    # Final Eligibility-Status Determination (Exact Logic)
-    # ---------------------------------------------------------------------------
-
-    # ---- Classify conditions into eligibility-grade vs informational ----
-    eligibility_conditions = []
-    informational_findings = []
-
-    # Classify each condition from met_conditions
-    for c in met_conditions:
-        ctype = c.get("condition_type", "eligibility")
-        if ctype == "informational":
-            # informational_findings.append(c)
-            pass  # informational in met_conditions don't affect status
-        else:
-            eligibility_conditions.append(c)
-
-    # Also classify unmet_conditions the same way
-    for c in unmet_conditions:
-        ctype = c.get("condition_type", "eligibility")
-        if ctype == "informational":
-            pass
-        else:
-            eligibility_conditions.append(c)
-
-    # ---- Exact Status Determination Logic ----
-    # Any eligibility condition with met=False → ineligible
-    any_false = any(c.get("met") is False for c in eligibility_conditions)
-
-    # All eligibility conditions met (and at least one exists) → eligible
-    all_true = (
-        eligibility_conditions
-        and all(c.get("met") is True for c in eligibility_conditions)
-    )
-
-    if any(c.get("met") is False for c in eligibility_conditions):
-        eligibility_status = "ineligible"
-        unmet_reasons = [c["reason"] for c in eligibility_conditions if c.get("met") is False and c.get("reason")]
-        explanation = (
-            f"Eligibility assessment: ineligible. "
-            f"The following conditions are not met: {'; '.join(unmet_reasons)}. "
-            "Final decisions belong to human employees."
+        return _build_result(
+            "cannot_determine",
+            [],
+            [],
+            [],
+            [],
+            [f"Invalid request type: {request_type}"],
+            f"Invalid request type. Expected one of: {', '.join(VALID_REQUEST_TYPES)}. {HUMAN_DECISION_NOTE}",
+            escalation_required=False,
         )
-    elif eligibility_conditions and all(c.get("met") is True for c in eligibility_conditions):
-        eligibility_status = "eligible"
-        met_reasons = [c["reason"] for c in eligibility_conditions if c.get("reason")]
-        explanation = (
-            f"Eligibility assessment: eligible. "
-            f"The following conditions are met: {'; '.join(met_reasons)}. "
-            "Final decisions belong to human employees."
-        )
-    else:
-        eligibility_status = "cannot_determine"
-        explanation = (
-            "Insufficient data to assess eligibility. "
-            "No eligibility conditions could be evaluated with available information. "
-            "Final decisions belong to human employees."
+    if not isinstance(customer_id, str) or not customer_id.strip():
+        return _build_result(
+            "cannot_determine",
+            [],
+            [],
+            [],
+            [],
+            ["customer_id is required"],
+            f"A customer identifier is required before investigation. {HUMAN_DECISION_NOTE}",
+            escalation_required=False,
         )
 
-    # ---------------------------------------------------------------------------
-    # Policy Evidence Escalation Check
-    # ---------------------------------------------------------------------------
-    # If no policy evidence was found via RAG, must be cannot_determine
-    if not policy_findings:
-        eligibility_status = "cannot_determine"
-        explanation = (
-            "No policy evidence found for this request type. "
-            "Escalate to employee for manual policy review. "
-            "Final decisions belong to human employees."
-        )
-
-    # ---------------------------------------------------------------------------
-    # Build and return the structured result
-    # ---------------------------------------------------------------------------
-    result: Dict[str, Any] = {
-        "eligibility_status": eligibility_status,
-        "met_conditions": met_conditions,
-        "unmet_conditions": unmet_conditions,
-        "policy_findings": policy_findings,
-        "document_checklist": _generate_document_checklist_from_policy()
-        if request_type != "documents_needed"
-        else {},
-        "missing_information": missing_info,
-        "explanation": explanation,
+    missing: List[str] = []
+    query_map = {
+        "payment_change": "Why did my loan payment EMI change? payment change explanation documentary evidence",
+        "payment_deferral": "Can I defer my next monthly EMI payment? deferral conditions",
+        "payment_date_change": "Can I change my payment due date? payment date change conditions",
+        "loan_modification": "Am I eligible for a loan modification? loan modification eligibility",
+        "documents_needed": "What documents do I need to submit? document categories",
     }
+    try:
+        policy_evidence = policy_retrieve_policy(
+            query=query_map[request_type],
+            request_type=request_type,
+        )
+    except Exception as exc:
+        policy_evidence = {"passages": [], "no_evidence": True, "escalation_required": True}
+        missing.append(f"Policy retrieval failed: {type(exc).__name__}")
 
-    return result
+    policy_findings, policy_available = _extract_policy_findings(policy_evidence)
+    if not policy_available:
+        missing.append("Relevant policy evidence was not returned by policy retrieval; escalate for policy review.")
+
+    checklist = _generate_document_checklist_from_policy()
+    if request_type == "documents_needed":
+        explanation = (
+            checklist["explanation"]
+            if policy_available
+            else f"Policy retrieval did not return verifiable passages; escalate for manual policy review. {checklist['explanation']}"
+        )
+        return _build_result(
+            "cannot_determine",
+            [],
+            [],
+            [],
+            policy_findings,
+            list(dict.fromkeys(missing)),
+            explanation,
+            checklist=checklist,
+            escalation_required=not policy_available,
+        )
+
+    try:
+        if supplied_loan_data is not None:
+            investigation = investigate_request(
+                request_type=request_type,
+                customer_id=customer_id,
+                loan_id=loan_id,
+                supplied_loan_data=supplied_loan_data,
+            )
+        else:
+            investigation = investigate_request(
+                request_type=request_type,
+                customer_id=customer_id,
+                loan_id=loan_id,
+            )
+    except Exception as exc:
+        investigation = {}
+        missing.append(f"Account investigation failed: {type(exc).__name__}")
+
+    if not isinstance(investigation, dict):
+        investigation = {}
+        missing.append("Account investigator returned no structured result.")
+
+    loan_details = investigation.get("loan_details")
+    if not isinstance(loan_details, dict):
+        loan_details = {}
+        missing.append("loan_details were not returned by the account investigator.")
+    investigator_missing = investigation.get("missing_information", [])
+    if isinstance(investigator_missing, list):
+        missing.extend(str(item) for item in investigator_missing if item)
+
+    conditions: List[Dict[str, Any]] = []
+    informational: List[Dict[str, Any]] = []
+
+    def add_check(rule: str, result: Tuple[Optional[bool], List[Dict[str, Any]], str, Dict[str, Any]]) -> None:
+        met, evidence, reason, citation = result
+        conditions.append(_condition(rule, met, citation, reason, evidence))
+
+    if request_type == "loan_modification":
+        add_check("loan_age", _check_loan_age_rule(loan_details))
+        add_check("on_time_emi_count", _check_on_time_emi_rule(loan_details))
+        add_check("dti_ratio", _check_dti_rule(loan_details))
+        add_check("payment_extensions", _check_payment_extension_rule(loan_details))
+
+    elif request_type == "payment_deferral":
+        add_check("continuous_payment_history", _check_continuous_payment_history(loan_details))
+        add_check("deferral_max_consecutive", _check_deferral_max_consecutive(loan_details))
+        add_check("deferral_max_total", _check_deferral_max_total(loan_details))
+        informational.append(_condition(
+            "deferred_emi_treatment",
+            None,
+            DEFERRAL_EMI_TREATMENT_CITATION,
+            "Disclosure only: the fictional policy says deferred EMIs are added to principal at term end.",
+            condition_type="informational",
+        ))
+        informational.append(_condition(
+            "interest_accrual_on_deferred_amounts",
+            None,
+            DEFERRAL_INTEREST_CITATION,
+            "Disclosure only: the fictional policy says interest continues to accrue on deferred amounts.",
+            condition_type="informational",
+        ))
+
+    elif request_type == "payment_date_change":
+        add_check("payment_date_change_frequency", _check_payment_date_change_frequency(loan_details))
+        add_check("new_date_minimum_15_day_gap", _check_new_date_min_gap(loan_details))
+        add_check("max_total_date_changes", _check_max_total_changes(loan_details))
+        request_timing = _check_request_advance(loan_details)
+        timing_cond = _condition(
+            "request_at_least_5_business_days_before_due_date",
+            request_timing[0],
+            PDC_REQUEST_CITATION,
+            request_timing[2],
+            request_timing[1],
+            condition_type="process",
+        )
+        timing_cond["note"] = (
+            "Process/timing requirement; shown separately and not used as an eligibility gate. "
+            "Weekends are excluded; holiday calendar unavailable."
+        )
+        informational.append(timing_cond)
+
+    elif request_type == "payment_change":
+        add_check("documentary_evidence_for_change_reason", _check_documentary_evidence(loan_details))
+        informational.append(_condition(
+            "customer_advance_notification",
+            None,
+            PCE_ADVANCE_NOTICE_CITATION,
+            "Notification/process requirement: customer must be informed at least 15 days in advance. No notification record was supplied.",
+            condition_type="process",
+        ))
+        informational.append(_condition(
+            "banking_regulatory_compliance",
+            None,
+            PCE_BANKING_COMPLIANCE_CITATION,
+            "The cited fictional passage does not identify actual regulations. No regulatory compliance checks are inferred or implemented.",
+            condition_type="informational",
+        ))
+        informational.append(_condition(
+            "calculation_derivation_disclosure",
+            None,
+            PCE_CALC_DERIVATION_CITATION,
+            "The policy calls for showing how a new EMI is derived. Deterministic calculation results must come from the payment-calculation tool.",
+            condition_type="informational",
+        ))
+        informational.append(_condition(
+            "policy_reference_disclosure",
+            None,
+            PCE_POLICY_REF_CITATION,
+            "Policy references accompany each condition; citations are included with the findings.",
+            condition_type="informational",
+        ))
+
+    # Explicit met / unmet / unknown buckets
+    met_conditions = [item for item in conditions if item["met"] is True]
+    unmet_conditions = [item for item in conditions if item["met"] is False]
+    unknown_conditions = [item for item in conditions if item["met"] is None]
+    for item in unknown_conditions:
+        missing.append(f"{item['rule']}: {item['reason']}")
+
+    any_false = bool(unmet_conditions)
+    any_unknown = bool(unknown_conditions)
+    escalation_required = not policy_available
+
+    if not policy_available:
+        status = "cannot_determine"
+        explanation = (
+            "Eligibility cannot be determined because policy retrieval did not provide verifiable passages; "
+            "escalate to human employee for manual policy review."
+        )
+        if any_false:
+            explanation += (
+                " Some data checks appear not to meet the fictional policy rules, "
+                "but missing policy evidence prevents a complete assessment."
+            )
+    elif any_false:
+        status = "ineligible"
+        reasons = [item["reason"] for item in unmet_conditions if item.get("reason")]
+        explanation = "One or more policy-stated conditions are not met: " + "; ".join(reasons)
+    elif any_unknown or not conditions:
+        status = "cannot_determine"
+        unknown_rules = [item["rule"] for item in unknown_conditions]
+        explanation = "Eligibility cannot be determined because required evidence or data is missing."
+        if unknown_rules:
+            explanation += " Unknown conditions: " + ", ".join(unknown_rules) + "."
+    else:
+        status = "eligible"
+        explanation = "All assessed policy-stated eligibility conditions are met based on the supplied data."
+
+    if missing:
+        explanation += " Missing/integration information: " + "; ".join(dict.fromkeys(missing)) + "."
+    explanation += " " + HUMAN_DECISION_NOTE
+
+    return _build_result(
+        status,
+        met_conditions,
+        unmet_conditions,
+        unknown_conditions,
+        policy_findings,
+        list(dict.fromkeys(missing)),
+        explanation,
+        informational_findings=informational,
+        checklist=checklist,
+        escalation_required=escalation_required,
+    )
 
 
 # ---------------------------------------------------------------------------
-# Test harness — synthetic fixtures only, clearly labeled as test data
+# Test harness — synthetic fixtures only, calling real Eligibility & Policy Agents
 # ---------------------------------------------------------------------------
-
 
 def _quick_tests() -> None:
-    """Phase 3 sanity checks for the Eligibility and Document Agent.
-
-    All customer/loan records below are SYNTHETIC test fixtures, NOT integrated data.
-    They are controlled inputs to verify rule logic and CANNOT_DETERMINE behavior.
-    """
+    """Phase 3 sanity checks for the Eligibility and Document Agent."""
     from unittest.mock import patch
 
-    # Test 1: loan_modification eligible — all conditions met
-    print("\n1. Test loan_modification eligibility with all conditions met...")
-    with patch('backend.app.agents.account_investigator.investigate_request') as mock_investigate:
-        mock_investigate.return_value = {
-            "customer_profile": {"customer_id": "CUST-001"},
-            "loan_details": {"age_months": 18, "on_time_emi_count": 15, "dti_ratio": 45.0, "payment_extensions_last_12m": 1},
-            "payment_history": [],
-            "missing_information": [],
-        }
-        result = assess_eligibility(
-            request_type="loan_modification",
-            customer_id="CUST-001",
-            loan_id="LOAN-001",
+    # 1. loan_modification eligible (controlled synthetic fixture + live RAG policy)
+    res_mod_ok = assess_eligibility(
+        "loan_modification",
+        "SYNTH-CUST-001",
+        "SYNTH-LOAN-001",
+        supplied_loan_data={
+            "age_months": 18,
+            "on_time_emi_count": 15,
+            "dti_ratio": 45.0,
+            "payment_extensions_last_12m": 1,
+        },
+    )
+    assert res_mod_ok["eligibility_status"] == "eligible", res_mod_ok
+    assert len(res_mod_ok["met_conditions"]) == 4
+    assert res_mod_ok["unmet_conditions"] == []
+    assert res_mod_ok["unknown_conditions"] == []
+    assert res_mod_ok["escalation_required"] is False
+    assert len(res_mod_ok["policy_findings"]) > 0
+    assert res_mod_ok["policy_findings"][0]["filename"] == "loan_modification_policy.pdf"
+    assert res_mod_ok["explanation"].endswith(HUMAN_DECISION_NOTE)
+    print("PASS: Test 1 loan_modification eligible with exact PDF citations")
+
+    # 2. loan_modification ineligible due to DTI > 50%
+    res_mod_dti = assess_eligibility(
+        "loan_modification",
+        "SYNTH-CUST-002",
+        "SYNTH-LOAN-002",
+        supplied_loan_data={
+            "age_months": 18,
+            "on_time_emi_count": 15,
+            "dti_ratio": 55.0,
+            "payment_extensions_last_12m": 1,
+        },
+    )
+    assert res_mod_dti["eligibility_status"] == "ineligible", res_mod_dti
+    assert len(res_mod_dti["unmet_conditions"]) == 1
+    assert res_mod_dti["unmet_conditions"][0]["rule"] == "dti_ratio"
+    print("PASS: Test 2 loan_modification ineligible on DTI > 50%")
+
+    # 3. Missing data (pending CSV) -> cannot_determine, unknown_conditions populated, NOT defaulted to 0/False
+    res_missing = assess_eligibility("loan_modification", "CUST-003")
+    assert res_missing["eligibility_status"] == "cannot_determine", res_missing
+    assert res_missing["met_conditions"] == []
+    assert res_missing["unmet_conditions"] == []
+    assert len(res_missing["unknown_conditions"]) == 4
+    assert all(c["met"] is None for c in res_missing["unknown_conditions"])
+    print("PASS: Test 3 missing loan_details -> cannot_determine with explicit unknown_conditions")
+
+    # 4. payment_deferral: missing continuous_payment_history -> cannot_determine (no invented definition)
+    res_def_gap = assess_eligibility(
+        "payment_deferral",
+        "SYNTH-CUST-004",
+        "SYNTH-LOAN-004",
+        supplied_loan_data={"consecutive_deferred": 1, "total_deferrals": 1},
+    )
+    assert res_def_gap["eligibility_status"] == "cannot_determine", res_def_gap
+    assert any(c["rule"] == "continuous_payment_history" and c["met"] is None for c in res_def_gap["unknown_conditions"])
+    assert len(res_def_gap["informational_findings"]) == 2
+    print("PASS: Test 4 payment_deferral preserves continuous_payment_history gap as unknown")
+
+    # 5. payment_date_change: 15-day gap treated as substantive condition (10 days -> ineligible)
+    res_pdc_fail = assess_eligibility(
+        "payment_date_change",
+        "SYNTH-CUST-005",
+        "SYNTH-LOAN-005",
+        supplied_loan_data={
+            "last_payment_date_change_monthsago": 12,
+            "original_due_date": "2026-06-10",
+            "requested_new_date": "2026-06-20",
+            "request_date": "2026-06-01",
+            "total_payment_date_changes": 1,
+        },
+    )
+    assert res_pdc_fail["eligibility_status"] == "ineligible", res_pdc_fail
+    assert any(c["rule"] == "new_date_minimum_15_day_gap" and c["met"] is False for c in res_pdc_fail["unmet_conditions"])
+    assert any(c["condition_type"] == "process" for c in res_pdc_fail["informational_findings"])
+    print("PASS: Test 5 payment_date_change 15-day gap enforced as substantive condition")
+
+    # 6. payment_change: missing documentary evidence -> cannot_determine, process notes separate
+    res_pc_missing = assess_eligibility(
+        "payment_change",
+        "SYNTH-CUST-006",
+        "SYNTH-LOAN-006",
+        supplied_loan_data={"principal": 100000, "annual_rate": 10, "term_months": 12},
+    )
+    assert res_pc_missing["eligibility_status"] == "cannot_determine", res_pc_missing
+    assert any(c["rule"] == "documentary_evidence_for_change_reason" for c in res_pc_missing["unknown_conditions"])
+    assert len(res_pc_missing["informational_findings"]) == 4
+    print("PASS: Test 6 payment_change missing documentary evidence -> cannot_determine")
+
+    # 7. documents_needed: 9 required docs, submitted/verified=None (never claimed verified)
+    res_docs = assess_eligibility("documents_needed", "CUST-007")
+    checklist = res_docs["document_checklist"]
+    assert res_docs["eligibility_status"] == "cannot_determine"
+    assert len(checklist["required_docs"]) == 9
+    assert all(d["submitted"] is None and d["verified"] is None for d in checklist["required_docs"])
+    assert len(checklist["process_requirements"]) == 4
+    print("PASS: Test 7 documents_needed checklist separates 9 categories & 4 process notes")
+
+    # 8. Missing policy evidence -> cannot_determine and escalation_required=True
+    with patch("backend.app.agents.eligibility_document_agent.policy_retrieve_policy") as mock_pol:
+        mock_pol.return_value = {"passages": [], "no_evidence": True, "escalation_required": True}
+        res_no_pol = assess_eligibility(
+            "loan_modification",
+            "SYNTH-CUST-008",
+            "SYNTH-LOAN-008",
+            supplied_loan_data={
+                "age_months": 18,
+                "on_time_emi_count": 15,
+                "dti_ratio": 40.0,
+                "payment_extensions_last_12m": 0,
+            },
         )
-    assert "eligibility_status" in result
-    assert "met_conditions" in result
-    assert "unmet_conditions" in result
-    assert "policy_findings" in result
-    assert "document_checklist" in result
-    assert "missing_information" in result
-    assert "explanation" in result
-    # Should be eligible if synthetic loan has required data
-    print(f"   eligibility_status: {result['eligibility_status']}")
-    print(f"   met_conditions: {[mc['rule'] for mc in result['met_conditions']]}")
-    print(f"   explanation: {result['explanation'][:200]}...")
-    # Verify all met conditions have citations
-    for mc in result["met_conditions"]:
-        assert "citation" in mc, f"Met condition '{mc['rule']}' missing citation"
-        assert "filename" in mc["citation"], f"Met condition citation missing filename"
-        assert "page" in mc["citation"], f"Met condition citation missing page"
-    print("PASS: loan_modification eligibility with complete data")
+    assert res_no_pol["eligibility_status"] == "cannot_determine"
+    assert res_no_pol["escalation_required"] is True
+    assert "escalate" in res_no_pol["explanation"].lower()
+    print("PASS: Test 8 missing policy evidence -> cannot_determine and escalation_required=True")
 
-    # Test 2: loan_modification ineligible — DTI exceeds threshold
-    print("\n2. Test loan_modification ineligible due to DTI...")
-    with patch('backend.app.agents.account_investigator.investigate_request') as mock_investigate:
-        mock_investigate.return_value = {
-            "customer_profile": {"customer_id": "CUST-002"},
-            "loan_details": {"age_months": 18, "on_time_emi_count": 15, "dti_ratio": 55.0, "payment_extensions_last_12m": 1},
-            "payment_history": [],
-            "missing_information": [],
-        }
-        result = assess_eligibility(
-            request_type="loan_modification",
-            customer_id="CUST-002",
-            loan_id="LOAN-002",
-        )
-    # With dti_ratio=55.0 (>50), should be ineligible
-    print(f"   eligibility_status: {result['eligibility_status']}")
-    # Cannot check unmet_conditions safely due to Unicode in f-string; just print status
-    print(f"   met_conditions count: {len(result.get('met_conditions', []))}")
-    # Should be ineligible since DTI > 50%
-    status = result["eligibility_status"]
-    if status == "ineligible":
-        print("   => ineligible (DTI condition triggered ineligibility)")
-    elif status == "cannot_determine":
-        print("   => cannot_determine")
-    else:
-        print("   => eligible (unexpected for DTI > 50%)")
-    # Check that DTI-related condition is in unmet if present
-    dti_unmet = any(
-        uc.get("rule") == "dti_ratio" and uc.get("met") is False
-        for uc in result.get("unmet_conditions", [])
-    )
-    print(f"   DTI unmet: {dti_unmet}")
-    print("PASS: loan_modification DTI ineligibility handled")
+    # 9. Invalid request_type & empty customer_id
+    res_bad_rt = assess_eligibility("invalid_type", "CUST-009")
+    assert res_bad_rt["eligibility_status"] == "cannot_determine"
+    res_bad_cust = assess_eligibility("loan_modification", "   ")
+    assert res_bad_cust["eligibility_status"] == "cannot_determine"
+    print("PASS: Test 9 invalid inputs handled cleanly")
 
-    # Test 3: loan_modification missing data → cannot_determine
-    print("\n3. Test loan_modification missing loan_details...")
-    result = assess_eligibility(
-        request_type="loan_modification",
-        customer_id="CUST-003",
-        # loan_id omitted
-    )
-    assert result["eligibility_status"] == "cannot_determine"
-    assert len(result["missing_information"]) > 0
-    # Check that missing info references the PDF
-    missing_refs = [
-        mi for mi in result["missing_information"]
-        if "loan_modification_policy.pdf" in mi
-    ]
-    assert len(missing_refs) > 0, "Missing info should reference loan_modification_policy.pdf"
-    print(f"   eligibility_status: {result['eligibility_status']}")
-    print(f"   missing_information: {result['missing_information']}")
-    print("PASS: loan_modification missing data -> cannot_determine with PDF reference")
-
-    # Test 4: payment_deferral eligible (synthetic with continuous history flag)
-    print("\n4. Test payment_deferral eligibility...")
-    result = assess_eligibility(
-        request_type="payment_deferral",
-        customer_id="CUST-004",
-        loan_id="LOAN-004",
-    )
-    assert "eligibility_status" in result
-    print(f"   eligibility_status: {result['eligibility_status']}")
-    print("PASS: payment_deferral eligibility returns structured result")
-
-    # Test 5: payment_date_change eligible
-    print("\n5. Test payment_date_change eligibility...")
-    result = assess_eligibility(
-        request_type="payment_date_change",
-        customer_id="CUST-005",
-        loan_id="LOAN-005",
-    )
-    assert "eligibility_status" in result
-    print(f"   eligibility_status: {result['eligibility_status']}")
-    print("PASS: payment_date_change eligibility returns structured result")
-
-    # Test 6: payment_change eligible
-    print("\n6. Test payment_change eligibility...")
-    result = assess_eligibility(
-        request_type="payment_change",
-        customer_id="CUST-006",
-        loan_id="LOAN-006",
-    )
-    assert "eligibility_status" in result
-    print(f"   eligibility_status: {result['eligibility_status']}")
-    print("PASS: payment_change eligibility returns structured result")
-
-    # Test 7: documents_needed — early return with checklist
-    print("\n7. Test documents_needed...")
-    result = assess_eligibility(
-        request_type="documents_needed",
-        customer_id="CUST-007",
-        loan_id="LOAN-007",
-    )
-    assert "eligibility_status" in result
-    assert "document_checklist" in result
-    checklist = result["document_checklist"]
-    assert "required_docs" in checklist
-    # Check that checklist has items from required_documents_policy.pdf
-    assert len(checklist["required_docs"]) > 0, (
-        f"Document checklist should have required_docs, got {len(checklist['required_docs'])}"
-    )
-    # Verify all items have citations from required_documents_policy.pdf
-    for doc in checklist["required_docs"]:
-        assert "citation" in doc, f"Doc item missing citation"
-        assert doc["citation"]["filename"] == "required_documents_policy.pdf", \
-            f"Doc citation should be required_documents_policy.pdf, got {doc['citation']['filename']}"
-    print(f"   document_checklist has {len(checklist['required_docs'])} required docs")
-    print("PASS: documents_needed returns checklist from policy PDF")
-
-    # Test 8: invalid request type
-    print("\n8. Test invalid request type...")
-    result = assess_eligibility(
-        request_type="invalid_type",
-        customer_id="CUST-008",
-        loan_id="LOAN-008",
-    )
-    assert result["eligibility_status"] == "cannot_determine"
-    assert "Invalid request type" in result["explanation"]
-    print(f"   eligibility_status: {result['eligibility_status']}")
-    print("PASS: invalid request type handled correctly")
-
-    # Test 9: no loan_id provided
-    print("\n9. Test without loan_id (payment_deferral)...")
-    result = assess_eligibility(
-        request_type="payment_deferral",
-        customer_id="CUST-009",
-    )
-    assert "eligibility_status" in result
-    assert "missing_information" in result
-    print(f"   eligibility_status: {result['eligibility_status']}")
-    print(f"   missing_information: {result['missing_information']}")
-    print("PASS: handles missing loan_id gracefully")
-
-    # Test 10: met conditions all have citations; unmet conditions all have reasons
-    print("\n10. Structure validation — citations and reasons...")
-    result = assess_eligibility(
-        request_type="loan_modification",
-        customer_id="CUST-010",
-        loan_id="LOAN-010",
-    )
-    # Every met condition should have citation with filename and page
-    for mc in result["met_conditions"]:
-        assert "rule" in mc, "Met condition missing 'rule'"
-        assert "met" in mc, "Met condition missing 'met'"
-        assert "evidence" in mc, f"Met condition '{mc['rule']}' missing 'evidence'"
-        assert "citation" in mc, f"Met condition '{mc['rule']}' missing 'citation'"
-        assert "filename" in mc["citation"], f"Met condition citation missing 'filename'"
-        assert "page" in mc["citation"], f"Met condition citation missing 'page'"
-    # Every unmet condition should have reason
-    for uc in result["unmet_conditions"]:
-        assert "rule" in uc, "Unmet condition missing 'rule'"
-        assert "met" in uc, "Unmet condition missing 'met'"
-        assert "evidence" in uc, f"Unmet condition '{uc['rule']}' missing 'evidence'"
-        assert "reason" in uc, f"Unmet condition '{uc['rule']}' missing 'reason'"
-    print("PASS: all met/unmet conditions have required structure with PDF citations")
-
-    print("\nAll _quick_tests passed!")
+    print("\nAll Eligibility & Document Agent _quick_tests passed!")
 
 
 if __name__ == "__main__":

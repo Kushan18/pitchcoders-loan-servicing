@@ -9,7 +9,6 @@ from backend.app.rag import vector_store
 # Policy Agent – retrieves policy passages using RAG
 # ---------------------------------------------------------------------------
 
-# Valid request types (matching the five official customer request types)
 VALID_REQUEST_TYPES = [
     "payment_change",
     "payment_deferral",
@@ -18,8 +17,6 @@ VALID_REQUEST_TYPES = [
     "documents_needed",
 ]
 
-
-# Map request types to their primary policy PDF
 REQUEST_TYPE_TO_PDF = {
     "payment_change": "payment_change_explanations.pdf",
     "payment_deferral": "deferral_policy.pdf",
@@ -28,9 +25,18 @@ REQUEST_TYPE_TO_PDF = {
     "documents_needed": "required_documents_policy.pdf",
 }
 
+NO_EVIDENCE_THRESHOLD = getattr(vector_store, "NO_EVIDENCE_DISTANCE_THRESHOLD", 0.75)
+
+
+def _validate_request_type(request_type: Optional[str]) -> None:
+    if request_type is not None and request_type not in VALID_REQUEST_TYPES:
+        raise ValueError(
+            f"Invalid request_type '{request_type}'. Must be one of: {VALID_REQUEST_TYPES}"
+        )
+
 
 # ---------------------------------------------------------------------------
-# 1. Policy Search (always searches all policies, then filters/prioritizes)
+# 1. Policy Search (searches all policies via vector_store, then prioritizes)
 # ---------------------------------------------------------------------------
 
 def search_policies(
@@ -38,42 +44,57 @@ def search_policies(
     request_type: Optional[str] = None,
     n_results: int = 4,
 ) -> Dict[str, Any]:
-    """Search for relevant policy passages.
+    """Search for relevant policy passages using vector_store.search_policies().
 
-    Searches all policy documents and returns the most relevant results.
-    If request_type is provided, prioritizes results from the relevant PDF
-    but does not exclude other relevant passages.
-
-    Parameters:
-    - query: Natural language search query
-    - request_type: Optional request type to prioritize relevant policies
-    - n_results: Number of top results to return
-
-    Returns:
-    - Dict with keys: results, no_evidence, query
+    Prioritizes passages from the primary PDF for *request_type* when available,
+    never invents passages, and withholds irrelevant hits when no_evidence=True.
     """
-    # Always search all policies first
+    _validate_request_type(request_type)
+
+    if not isinstance(query, str) or not query.strip():
+        return {
+            "results": [],
+            "no_evidence": True,
+            "query": query,
+        }
+
     search_result = vector_store.search_policies(
         query=query,
-        n_results=10,  # Get more results to allow filtering
+        n_results=max(10, n_results),
     )
 
-    results = search_result.get("results", [])
-    no_evidence = search_result.get("no_evidence", True)
+    raw_results = search_result.get("results", [])
+    no_evidence = bool(search_result.get("no_evidence", True)) or not raw_results
 
-    # If request_type provided, prioritize results from relevant PDF
+    if no_evidence:
+        return {
+            "results": [],
+            "no_evidence": True,
+            "query": query,
+        }
+
+    # Filter out irrelevant tail results beyond the relevance threshold
+    relevant_results = [
+        r for r in raw_results
+        if float(r.get("distance", 1.0)) <= NO_EVIDENCE_THRESHOLD
+    ]
+    if not relevant_results:
+        return {
+            "results": [],
+            "no_evidence": True,
+            "query": query,
+        }
+
     if request_type:
         target_pdf = REQUEST_TYPE_TO_PDF.get(request_type, "")
-        # Sort: relevant PDF first, then by distance
-        sorted_results = sorted(
-            results,
-            key=lambda r: (0 if r.get("filename") == REQUEST_TYPE_TO_PDF.get(request_type, "") else 1, r.get("distance", 1.0))
+        relevant_results = sorted(
+            relevant_results,
+            key=lambda r: (0 if r.get("filename") == target_pdf else 1, float(r.get("distance", 1.0))),
         )
-        results = sorted_results[:4]
 
     return {
-        "results": results[:n_results],
-        "no_evidence": search_result.get("no_evidence", True),
+        "results": relevant_results[:n_results],
+        "no_evidence": False,
         "query": query,
     }
 
@@ -86,25 +107,7 @@ def search_and_explain(
     query: str,
     request_type: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Search for relevant policy passages and return structured findings.
-
-    Every finding includes source filename, page number, and distance.
-    No policy content is invented. Results are returned regardless of the
-    no_evidence flag, but relevance is clearly indicated.
-
-    Parameters:
-    - query: Natural language search query
-    - request_type: Optional request type to prioritize relevant policies
-
-    Returns:
-    - Dict with:
-        - passages: List of dicts with text, filename, page, distance
-        - references: List of dicts with policy_type, section_id, document_name
-        - explanation: Concise summary citing the passages
-        - no_evidence: bool indicating if relevant evidence was found
-        - limitations: String describing limitations or gaps
-    """
-    # Search for relevant passages (search all, then prioritize)
+    """Search for relevant policy passages and return structured, cited findings."""
     search_result = search_policies(
         query=query,
         request_type=request_type,
@@ -112,70 +115,62 @@ def search_and_explain(
     )
 
     results = search_result.get("results", [])
-    no_evidence = search_result.get("no_evidence", True)
+    no_evidence = bool(search_result.get("no_evidence", True)) or not results
 
-    passages = []
-    references = []
-
-    for result in results:
-        metadata = result.get("metadata", {})
-        passages.append({
-            "text": result.get("text", ""),
-            "filename": result.get("filename", "unknown"),
-            "page": result.get("page", 0),
-            "distance": result.get("distance", 1.0),
-        })
-
-        references.append({
-            "policy_type": result.get("filename", "unknown"),
-            "section_id": metadata.get("chunk_index", 0),
-            "document_name": result.get("filename", "unknown"),
-            "distance": result.get("distance", 1.0),
-        })
-
-    # Build explanation
-    if results:
-        explanation = f"Found {len(results)} relevant policy passage(s) from the knowledge base. "
-        explanation += "Each passage is cited with its source document and page reference. "
-        explanation += "The following passages were retrieved:\n"
-        for i, r in enumerate(results, 1):
-            explanation += f"{i}. {r['filename']} (page {r['page']}, distance={r['distance']:.3f}): {r['text'][:150]}...\n"
-    else:
-        explanation = "No relevant policy passages found in the knowledge base."
-
-    # Limitations
-    if not results:
-        limitations = "No relevant policy passages found in the knowledge base. Escalate to employee for manual policy review."
-    elif no_evidence:
+    if no_evidence:
         limitations = (
-            f"Retrieved passages have cosine distance > 0.75 (current best: {min(r.get('distance', 1.0) for r in results):.3f}). "
-            "Results may not be directly relevant to the query. Manual verification of relevance recommended."
+            "No relevant policy passages found in the knowledge base. "
+            "Escalate to human employee for manual policy review."
         )
-    else:
-        limitations = ""
+        return {
+            "passages": [],
+            "references": [],
+            "explanation": limitations,
+            "no_evidence": True,
+            "escalation_required": True,
+            "limitations": limitations,
+        }
+
+    passages: List[Dict[str, Any]] = []
+    references: List[Dict[str, Any]] = []
+
+    for r in results:
+        metadata = r.get("metadata", {}) or {}
+        filename = r.get("filename", "unknown")
+        page = r.get("page", 0)
+        distance = float(r.get("distance", 1.0))
+        text = r.get("text", "")
+
+        passages.append({
+            "text": text,
+            "filename": filename,
+            "page": page,
+            "distance": distance,
+        })
+        references.append({
+            "policy_type": filename,
+            "filename": filename,
+            "page": page,
+            "section_id": metadata.get("chunk_index", 0),
+            "document_name": filename,
+            "distance": distance,
+        })
+
+    explanation = (
+        f"Found {len(passages)} relevant policy passage(s) from the knowledge base. "
+        "Each passage is cited with its source document, page number, and retrieval distance:\n"
+    )
+    for i, p in enumerate(passages, 1):
+        snippet = p["text"].replace("\n", " ")[:150]
+        explanation += f"{i}. {p['filename']} (page {p['page']}, distance={p['distance']:.4f}): {snippet}...\n"
 
     return {
-        "passages": [
-            {
-                "text": r.get("text", ""),
-                "filename": r.get("filename", "unknown"),
-                "page": r.get("page", 0),
-                "distance": r.get("distance", 1.0),
-            }
-            for r in results
-        ],
-        "references": [
-            {
-                "policy_type": r.get("filename", "unknown"),
-                "section_id": r.get("metadata", {}).get("chunk_index", 0),
-                "document_name": r.get("filename", "unknown"),
-                "distance": r.get("distance", 1.0),
-            }
-            for r in results
-        ],
+        "passages": passages,
+        "references": references,
         "explanation": explanation,
-        "no_evidence": no_evidence,
-        "limitations": limitations,
+        "no_evidence": False,
+        "escalation_required": False,
+        "limitations": "",
     }
 
 
@@ -187,17 +182,7 @@ def retrieve_policy(
     query: str,
     request_type: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Main entry point for the Policy Agent.
-
-    Retrieves relevant policy passages for a given query and request type.
-
-    Parameters:
-    - query: The search query (e.g., "deferral conditions", "payment change reasons")
-    - request_type: Optional request type to prioritize relevant policies
-
-    Returns:
-    - Dict with passages, references, explanation, and no_evidence flag
-    """
+    """Main entry point for the Policy Agent."""
     return search_and_explain(query=query, request_type=request_type)
 
 
@@ -208,51 +193,53 @@ def retrieve_policy(
 def _quick_tests() -> None:
     """Phase 3 sanity checks for the Policy Agent."""
 
-    # Test 1: Search with request_type filter
-    print("\n1. Test search with request_type filter...")
-    result = search_policies("deferral conditions", request_type="payment_deferral")
-    assert "results" in result
-    assert "no_evidence" in result
-    print(f"PASS: search_policies with request_type filter works")
+    expected_pdfs = {
+        "payment_change": ("payment_change_explanations.pdf", "Why did my loan payment EMI change?"),
+        "payment_deferral": ("deferral_policy.pdf", "Can I defer my next monthly EMI payment?"),
+        "payment_date_change": ("payment_date_change_policy.pdf", "Can I change my payment due date?"),
+        "loan_modification": ("loan_modification_policy.pdf", "Am I eligible for a loan modification?"),
+        "documents_needed": ("required_documents_policy.pdf", "What documents do I need to submit?"),
+    }
 
-    # Test 2: Search without filter
-    print("\n2. Test search without filter...")
-    result = search_policies("deferral")
-    assert "results" in result
-    print(f"PASS: search_policies without filter works")
+    # 1. All 5 official request types return exact filename, page, text, distance
+    for rt, (expected_pdf, query) in expected_pdfs.items():
+        res = retrieve_policy(query=query, request_type=rt)
+        assert res["no_evidence"] is False, f"{rt} returned no_evidence=True"
+        assert res["escalation_required"] is False
+        assert len(res["passages"]) > 0
+        top = res["passages"][0]
+        assert top["filename"] == expected_pdf, f"{rt}: expected {expected_pdf}, got {top['filename']}"
+        assert top["page"] == 1
+        assert isinstance(top["distance"], float) and top["distance"] <= NO_EVIDENCE_THRESHOLD
+        assert len(top["text"]) > 0
+        ref0 = res["references"][0]
+        assert ref0["filename"] == expected_pdf and ref0["page"] == 1
+    print("PASS: All 5 request types retrieve exact policy filename, page, passage, and distance")
 
-    # Test 3: search_and_explain
-    print("\n3. Test search_and_explain...")
-    result = search_and_explain("deferral conditions", "payment_deferral")
-    assert "passages" in result
-    assert "references" in result
-    assert "explanation" in result
-    assert "no_evidence" in result
-    assert "limitations" in result
-    print(f"PASS: search_and_explain returns structured findings")
+    # 2. Search without request_type filter
+    res_unfiltered = search_policies("deferral conditions")
+    assert res_unfiltered["no_evidence"] is False
+    assert res_unfiltered["results"][0]["filename"] == "deferral_policy.pdf"
+    print("PASS: Unfiltered search_policies works accurately")
 
-    # Test 4: Different request types
-    print("\n4. Different request types...")
-    for rt in ["payment_change", "payment_deferral", "payment_date_change", "loan_modification", "documents_needed"]:
-        result = search_policies("test query", request_type=rt)
-        assert "results" in result
-    print("PASS: All 5 request types handled")
+    # 3. Unrelated / empty queries trigger no_evidence=True & escalation_required=True
+    for bad_q in ["quantum computing policy", "How do I bake a chocolate cake?", "   "]:
+        res_none = retrieve_policy(bad_q)
+        assert res_none["no_evidence"] is True, f"Expected no_evidence=True for {bad_q!r}"
+        assert res_none["escalation_required"] is True
+        assert res_none["passages"] == []
+        assert res_none["references"] == []
+        assert "Escalate" in res_none["explanation"]
+    print("PASS: Unrelated and empty queries trigger no_evidence=True and escalation_required=True")
 
-    # Test 5: Missing evidence handling
-    print("\n5. Missing evidence handling...")
-    result = search_policies("quantum computing policy", n_results=4)
-    assert "results" in result
-    assert "no_evidence" in result
-    print(f"PASS: Missing evidence handled (no_evidence={result['no_evidence']})")
+    # 4. Invalid request_type rejected
+    try:
+        retrieve_policy("deferral conditions", request_type="invalid_type")
+        raise AssertionError("Expected ValueError for invalid request_type")
+    except ValueError:
+        print("PASS: Invalid request_type rejected")
 
-    # Test 5: retrieve_policy entry point
-    print("\n5. retrieve_policy entry point...")
-    result = retrieve_policy("deferral conditions", "payment_deferral")
-    assert "passages" in result
-    assert "references" in result
-    print(f"PASS: retrieve_policy entry point works")
-
-    print("\nAll _quick_tests passed!")
+    print("\nAll Policy Agent _quick_tests passed!")
 
 
 if __name__ == "__main__":

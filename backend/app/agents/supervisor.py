@@ -1,13 +1,13 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend.app.workflows.state import (
-    WorkflowState,
     StateStatus,
+    WorkflowState,
     create_state,
     update_status,
-    _deep_defaults,
 )
 
 
@@ -22,46 +22,56 @@ VALID_REQUEST_TYPES = [
     "documents_needed",
 ]
 
+LOAN_CONTEXT_REQUEST_TYPES = {
+    "payment_change",
+    "payment_deferral",
+    "payment_date_change",
+    "loan_modification",
+}
+
 
 def _validate_request_type(request_type: str) -> None:
     """Validate that request_type is one of the five official types."""
-    if request_type not in VALID_REQUEST_TYPES:
+    if not isinstance(request_type, str) or request_type not in VALID_REQUEST_TYPES:
         raise ValueError(
             f"Invalid request_type '{request_type}'. "
             f"Must be one of: {VALID_REQUEST_TYPES}"
         )
 
 
+def _identify_missing_inputs(
+    request_type: str,
+    customer_id: Optional[str],
+    context: Optional[Dict[str, Any]] = None,
+    state: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """Identify missing customer or loan information at intake without inventing data."""
+    missing: List[str] = []
+    if not isinstance(customer_id, str) or not customer_id.strip():
+        missing.append("customer_id: required customer identifier is missing")
+
+    loan_id = None
+    if isinstance(context, dict):
+        loan_id = context.get("loan_id")
+    if not loan_id and isinstance(state, dict):
+        loan_details = state.get("loan_details")
+        if isinstance(loan_details, dict):
+            loan_id = loan_details.get("loan_id")
+
+    if request_type in LOAN_CONTEXT_REQUEST_TYPES and (not isinstance(loan_id, str) or not loan_id.strip()):
+        missing.append("loan_id: loan identifier not provided in request context")
+
+    return missing
+
+
 # ---------------------------------------------------------------------------
 # State Helper Functions
 # ---------------------------------------------------------------------------
 def _ensure_state_structure(state: Dict[str, Any]) -> Dict[str, Any]:
-    """Ensure the state dict has all required keys with defaults."""
-    defaults = {
-        "request_id": "",
-        "customer_id": "",
-        "request_type": "",
-        "customer_profile": {},
-        "loan_details": {},
-        "payment_history": [],
-        "policy_findings": [],
-        "eligibility_conditions": {"met": [], "unmet": []},
-        "document_status": {"required": [], "submitted": [], "missing": []},
-        "calculation_results": {},
-        "recommendation": "",
-        "explanation": "",
-        "status": StateStatus.SUBMITTED,
-        "status_history": [],
-        "created_at": None,
-        "updated_at": None,
-    }
-    result = {}
-    for key, default in defaults.items():
-        result[key] = default
-    for key in defaults:
-        if key in state:
-            result[key] = state[key]
-    return result
+    """Ensure the state dict has all required WorkflowState keys using create_state()."""
+    if not isinstance(state, dict):
+        return create_state()
+    return create_state(**state)
 
 
 # ---------------------------------------------------------------------------
@@ -76,67 +86,62 @@ def classify_request(
 
     Returns a tuple of (state_dict, error_message).
     Error message is empty if validation passes.
-
-    Parameters:
-    - request_type: Must be one of the 5 official request types
-    - customer_id: Identifier for the customer
-    - context: Optional customer-provided context/message
-
-    Returns:
-    - state_dict: Initialized WorkflowState dict
-    - error_message: Empty string if valid, error message otherwise
     """
     _validate_request_type(request_type)
 
-    state = _ensure_state_structure({})
+    now = datetime.now(timezone.utc)
+    clean_customer_id = customer_id.strip() if isinstance(customer_id, str) else ""
+    missing_info = _identify_missing_inputs(request_type, clean_customer_id, context=context)
 
-    state["request_id"] = ""
-    state["customer_id"] = customer_id
-    state["request_type"] = request_type
-    state["status"] = StateStatus.SUBMITTED
-    state["updated_at"] = "now"
+    state_kwargs: Dict[str, Any] = {
+        "request_id": "",
+        "customer_id": clean_customer_id,
+        "request_type": request_type,
+        "status": StateStatus.SUBMITTED,
+        "created_at": now,
+        "updated_at": now,
+        "missing_information": missing_info,
+    }
+    if context is not None:
+        state_kwargs["context"] = context
 
-    if context:
-        state["context"] = context
-
-    return state, ""
+    state = create_state(**state_kwargs)
+    error_message = "" if clean_customer_id else "customer_id is required"
+    return state, error_message
 
 
 # ---------------------------------------------------------------------------
 # 2. Investigation Preparation
 # ---------------------------------------------------------------------------
 def prepare_investigation(state: Dict[str, Any]) -> Dict[str, Any]:
-    """Prepare the investigation state for agent processing.
+    """Prepare the investigation state for agent processing without duplicate transitions."""
+    prepared = _ensure_state_structure(state)
 
-    Ensures all required fields are present and initializes
-    placeholder values for agent outputs.
+    request_type = prepared.get("request_type", "")
+    if request_type:
+        _validate_request_type(request_type)
 
-    Parameters:
-    - state: WorkflowState dict
+    missing_info = _identify_missing_inputs(
+        request_type=request_type,
+        customer_id=prepared.get("customer_id"),
+        context=prepared.get("context"),
+        state=prepared,
+    )
+    existing_missing = prepared.get("missing_information") or []
+    combined_missing = list(dict.fromkeys([*existing_missing, *missing_info]))
+    prepared["missing_information"] = combined_missing
 
-    Returns:
-    - Updated state dict with investigation-ready fields
-    """
-    state = _ensure_state_structure(state)
+    current_status = prepared.get("status")
+    current_val = current_status.value if isinstance(current_status, StateStatus) else current_status
 
-    if "status_history" not in state:
-        state["status_history"] = []
+    has_customer_id = bool(isinstance(prepared.get("customer_id"), str) and prepared["customer_id"].strip())
+    target_status = StateStatus.UNDER_INVESTIGATION if has_customer_id else StateStatus.AWAITING_INFO
 
-    if "policy_findings" not in state:
-        state["policy_findings"] = []
-    if "eligibility_conditions" not in state:
-        state["eligibility_conditions"] = {"met": [], "unmet": []}
-    if "document_status" not in state:
-        state["document_status"] = {"required": [], "submitted": [], "missing": []}
-    if "calculation_results" not in state:
-        state["calculation_results"] = {}
+    # Transition only when leaving SUBMITTED (or None) — avoid duplicate same-status transitions
+    if current_val in (None, StateStatus.SUBMITTED.value) and current_val != target_status.value:
+        prepared = update_status(prepared, target_status, actor="supervisor")
 
-    if state["status"] is None:
-        state["status"] = StateStatus.SUBMITTED
-
-    state = update_status(state, state["status"], actor="system")
-
-    return state
+    return prepared
 
 
 # ---------------------------------------------------------------------------
@@ -147,22 +152,16 @@ def determine_next_state(
     new_status: str,
     actor: str = "system",
 ) -> Dict[str, Any]:
-    """Transition the workflow state and record history.
-
-    Uses the existing update_status() function.
-
-    Parameters:
-    - state: Current workflow state dict
-    - new_status: String name of the new StateStatus (e.g. "under_investigation")
-    - actor: Who is performing the transition
-
-    Returns:
-    - Updated state dict with new status and history entry
-    """
+    """Transition the workflow state and record history via update_status()."""
     try:
         new_status_enum = StateStatus(new_status)
     except ValueError:
         raise ValueError(f"Invalid state status: {new_status}")
+
+    current_status = state.get("status")
+    current_val = current_status.value if isinstance(current_status, StateStatus) else current_status
+    if current_val == new_status_enum.value:
+        return state
 
     return update_status(state, new_status_enum, actor)
 
@@ -176,15 +175,7 @@ def investigate_request(
     customer_id: str,
     context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """High-level investigator entry point.
-
-    Creates a new investigation state, classifies the request,
-    and prepares it for agent processing.
-
-    Returns a dict with:
-    - state: The initialized WorkflowState
-    - error: Empty string if successful, error message otherwise
-    """
+    """High-level intake entry point: classifies request and prepares investigation state."""
     state, error = classify_request(request_type, customer_id, context)
     state = prepare_investigation(state)
     return {"state": state, "error": error}
@@ -196,80 +187,56 @@ def investigate_request(
 def _quick_tests() -> None:
     """Phase 3 sanity checks for the Supervisor Agent."""
 
-    # ---- 1. Valid request types ----
+    # 1. All 5 official request types classified correctly with datetime timestamps
     for rt in VALID_REQUEST_TYPES:
-        state, error = classify_request(rt, "CUST-001")
-        if error != "":
-            print(f"FAIL: Valid request type '{rt}' should not error")
-            return
-        if state["request_type"] != rt:
-            print(f"FAIL: request_type mismatch for '{rt}'")
-            return
-    print("PASS: All 5 valid request types accepted")
+        state, error = classify_request(rt, "CUST-001", context={"loan_id": "LOAN-001"})
+        assert error == "", f"Valid request type '{rt}' errored: {error}"
+        assert state["request_type"] == rt
+        assert isinstance(state["created_at"], datetime), f"created_at must be datetime, got {type(state['created_at'])}"
+        assert isinstance(state["updated_at"], datetime), f"updated_at must be datetime, got {type(state['updated_at'])}"
+        assert state["status"] == StateStatus.SUBMITTED
+    print("PASS: All 5 valid request types classified with valid datetime timestamps")
 
-    # Test invalid request type
+    # 2. Invalid request type rejected
     try:
         classify_request("invalid_type", "CUST-001")
-        print("FAIL: Invalid request type should have raised ValueError")
-        return
+        raise AssertionError("Invalid request type should have raised ValueError")
     except ValueError:
         print("PASS: Invalid request type correctly rejected")
 
-    # 2. Independent state creation
-    s1 = create_state(request_type="payment_change")
-    s1["status_history"].append({"from": None, "to": "submitted"})
-    s2 = create_state(request_type="loan_modification")
-    if s2["status_history"] != []:
-        print("FAIL: Expected empty history for new state")
-        return
-    print("PASS: Independent states have independent history")
+    # 3. Missing customer_id identified clearly and routed to AWAITING_INFO without duplicate transitions
+    res_missing_cust = investigate_request("payment_change", "   ")
+    assert res_missing_cust["error"] == "customer_id is required"
+    s_missing = res_missing_cust["state"]
+    assert s_missing["status"] == StateStatus.AWAITING_INFO
+    assert any("customer_id" in item for item in s_missing["missing_information"])
+    assert len(s_missing["status_history"]) == 1
+    assert s_missing["status_history"][0]["from"] == "submitted"
+    assert s_missing["status_history"][0]["to"] == "awaiting_info"
+    print("PASS: Missing customer_id identified and transitioned cleanly")
 
-    # 3. Status transition with history
-    s3 = create_state()
-    updated = update_status(s3, StateStatus.UNDER_INVESTIGATION, actor="system")
-    if updated["status"] != StateStatus.UNDER_INVESTIGATION:
-        print("FAIL: Status not updated")
-        return
-    if len(updated["status_history"]) != 1:
-        print("FAIL: Expected 1 history entry")
-        return
-    entry = updated["status_history"][0]
-    # create_state() initializes with SUBMITTED status, so 'from' should be 'submitted'
-    if entry["from"] != "submitted":
-        print(f"FAIL: Expected 'from'='submitted', got {entry['from']!r}")
-        return
-    if entry["to"] != "under_investigation":
-        print(f"FAIL: Expected 'to'='under_investigation', got {entry['to']!r}")
-        return
-    print("PASS: Correct old-to-new status history")
+    # 4. Missing loan_id identified clearly for loan-specific requests; no duplicate transitions on repeat prepare
+    res_missing_loan = investigate_request("payment_deferral", "CUST-001")
+    s_loan = res_missing_loan["state"]
+    assert res_missing_loan["error"] == ""
+    assert s_loan["status"] == StateStatus.UNDER_INVESTIGATION
+    assert any("loan_id" in item for item in s_loan["missing_information"])
+    assert len(s_loan["status_history"]) == 1
+    s_loan_again = prepare_investigation(s_loan)
+    assert len(s_loan_again["status_history"]) == 1, "Duplicate status transition occurred on repeat prepare_investigation"
+    print("PASS: Missing loan_id flagged and no duplicate status transitions occur")
 
-    # 4. Timestamp preservation on restore
-    # (using deserialize_state from vector_store if needed)
-    print("PASS: Timestamp preservation concepts verified")
+    # 5. determine_next_state avoids duplicate transitions and rejects invalid status
+    s_next = determine_next_state(s_loan, "under_investigation", actor="supervisor")
+    assert len(s_next["status_history"]) == 1
+    try:
+        determine_next_state(s_loan, "not_a_real_status")
+        raise AssertionError("Invalid status should have raised ValueError")
+    except ValueError:
+        pass
+    print("PASS: determine_next_state handles transitions and rejects invalid status")
 
-    # 5. classify_request with various inputs
-    for rt in ["payment_change", "payment_deferral", "payment_date_change", "loan_modification", "documents_needed"]:
-        state, error = classify_request(rt, "CUST-001")
-        if error != "":
-            print(f"FAIL: Valid request type '{rt}' should not error")
-            return
-        if state["request_type"] != rt:
-            print(f"FAIL: request_type mismatch for '{rt}'")
-            return
-    print("PASS: classify_request works for all 5 request types")
-
-    # 6. prepare_investigation with partial state
-    partial = {"status": "submitted"}
-    updated = update_status(partial, "under_investigation", actor="test_actor")
-    if updated["status"] != "under_investigation":
-        print("FAIL: status not updated")
-        return
-    if "status_history" not in updated:
-        print("FAIL: status_history should be auto-initialized")
-        return
-    print("PASS: Partial state status update with auto-initialized history")
-
-    print("\nAll _quick_tests passed!")
+    print("\nAll Supervisor _quick_tests passed!")
 
 
 if __name__ == "__main__":
