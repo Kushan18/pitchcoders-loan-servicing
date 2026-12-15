@@ -1,0 +1,619 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { StatusBadge } from "../components/StatusBadge";
+import { employeeApi } from "../services/apiClient";
+import {
+  formatDateOnly,
+  formatDateTime,
+  formatINR,
+  formatRequestType,
+  formatStatusText,
+} from "../utils/formatters";
+
+export function InvestigationDetailPage({ session, requestId, onBack, onActionCompleted }) {
+  const [detail, setDetail] = useState(null);
+  const [audit, setAudit] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [actionMsg, setActionMsg] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  // LSA Form
+  const [lsaAction, setLsaAction] = useState("complete_review");
+  const [lsaNotes, setLsaNotes] = useState("");
+  const [lsaClarPrompt, setLsaClarPrompt] = useState("");
+
+  // RM Form
+  const [rmDecision, setRmDecision] = useState("approve");
+  const [rmFeedback, setRmFeedback] = useState("");
+  const [rmClarPrompt, setRmClarPrompt] = useState("");
+
+  const loadData = useCallback(async () => {
+    if (!session?.token || !requestId) return;
+    setLoading(true);
+    setError("");
+    try {
+      const [reqData, auditData] = await Promise.all([
+        employeeApi.getRequestDetail(session.token, requestId),
+        employeeApi.getAuditHistory(session.token, requestId),
+      ]);
+      setDetail(reqData);
+      setAudit(Array.isArray(auditData) ? auditData : []);
+    } catch (err) {
+      setError(err.message || "Unable to load investigation details.");
+    } finally {
+      setLoading(false);
+    }
+  }, [session?.token, requestId]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const handleLsaSubmit = async (e) => {
+    e.preventDefault();
+    setError("");
+    setActionMsg("");
+    if (lsaAction === "clarify" && !lsaClarPrompt.trim()) {
+      setError("Please provide a clarification prompt when returning the request to the customer.");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const updated = await employeeApi.submitLsaReview(session.token, requestId, {
+        action: lsaAction,
+        notes: lsaNotes.trim() || `LSA action: ${lsaAction}`,
+        clarification_prompt: lsaAction === "clarify" ? lsaClarPrompt.trim() : null,
+        expected_version: detail?.version,
+      });
+      setDetail(updated);
+      setLsaNotes("");
+      setLsaClarPrompt("");
+      setActionMsg(`Loan Servicing Agent action '${lsaAction}' recorded.`);
+      await loadData();
+      if (typeof onActionCompleted === "function") await onActionCompleted();
+    } catch (err) {
+      setError(err.message || "LSA review submission failed.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRmSubmit = async (e) => {
+    e.preventDefault();
+    setError("");
+    setActionMsg("");
+    if (rmDecision === "reject" && !rmFeedback.trim()) {
+      setError("Feedback is mandatory when rejecting a loan servicing request.");
+      return;
+    }
+    if (rmDecision === "clarify" && !rmClarPrompt.trim()) {
+      setError("Clarification prompt is required when requesting customer clarification.");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const updated = await employeeApi.submitRmDecision(session.token, requestId, {
+        decision: rmDecision,
+        feedback: rmFeedback.trim() || `RM decision: ${rmDecision}`,
+        clarification_prompt: rmDecision === "clarify" ? rmClarPrompt.trim() : null,
+        expected_version: detail?.version,
+      });
+      setDetail(updated);
+      setRmFeedback("");
+      setRmClarPrompt("");
+      setActionMsg(`Relationship Manager decision '${rmDecision}' recorded cleanly.`);
+      await loadData();
+      if (typeof onActionCompleted === "function") await onActionCompleted();
+    } catch (err) {
+      setError(err.message || "RM decision submission failed.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (loading && !detail) {
+    return <div className="card">Loading investigation workbench for {requestId}...</div>;
+  }
+
+  if (error && !detail) {
+    return (
+      <div className="stack-md">
+        <div className="alert alert-danger">{error}</div>
+        <button type="button" className="btn btn-secondary" onClick={onBack}>
+          ← Back to Queue
+        </button>
+      </div>
+    );
+  }
+
+  if (!detail) return null;
+
+  const customer = detail.customer_profile;
+  const loan = detail.loan_details;
+  const payments = detail.payment_history || [];
+  const calc = detail.calculation_results || {};
+  const policyFindings = detail.policy_findings || [];
+  const eligCond = detail.eligibility_conditions || {};
+  const metConds = eligCond.met || [];
+  const unmetConds = eligCond.unmet || [];
+  const unknownConds = eligCond.unknown || [];
+  const infoNotes = detail.informational_findings || [];
+  const checklist = detail.document_checklist?.required_docs || [];
+  const explain = detail.explainability || {};
+
+  const isTerminal = detail.status === "approved" || detail.status === "rejected" || detail.status === "resolved";
+  const canLsaAct =
+    session?.role === "loan_servicing_agent" &&
+    detail.status === "awaiting_approval" &&
+    !detail.lsa_review_completed;
+  const isRm = session?.role === "relationship_manager";
+
+  return (
+    <div className="stack-lg">
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <button type="button" className="btn btn-secondary" onClick={onBack}>
+          ← Back to Queue
+        </button>
+        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <StatusBadge status={detail.status} />
+          <StatusBadge status={detail.review_stage || "not_started"} />
+          {detail.eligibility_status && <StatusBadge status={detail.eligibility_status} />}
+          <span style={{ fontSize: 12, color: "var(--slate-500)" }}>v{detail.version}</span>
+        </div>
+      </div>
+
+      {detail.escalation_required && (
+        <div className="alert alert-warning">
+          <strong>Manual Escalation Flagged:</strong> Policy evidence was incomplete or an employee escalated this case for careful manual review.
+        </div>
+      )}
+      {error && (
+        <div className="alert alert-danger" role="alert">
+          {error}
+        </div>
+      )}
+      {actionMsg && <div className="alert alert-success">{actionMsg}</div>}
+
+      {/* Header & Recommendation */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">
+              {formatRequestType(detail.request_type)} — <code>{detail.request_id}</code>
+            </h2>
+            <p className="card-subtitle">
+              Customer: {detail.customer_id} · Loan: {detail.loan_id || "Unspecified"} · Updated{" "}
+              {formatDateTime(detail.updated_at || detail.created_at)}
+            </p>
+          </div>
+          <div>
+            <StatusBadge
+              status={detail.lsa_review_completed ? "verified" : "pending"}
+              label={detail.lsa_review_completed ? "LSA Review Complete" : "LSA Review Pending"}
+            />
+          </div>
+        </div>
+        <div className="alert alert-info" style={{ marginBottom: 10 }}>
+          <strong>System Recommendation:</strong> {detail.recommendation || "Unavailable"}
+        </div>
+        <p style={{ margin: 0, color: "var(--navy-800)" }}>{detail.explanation}</p>
+      </section>
+
+      {/* Human-in-the-Loop Panels */}
+      <section className="card" style={{ borderColor: "var(--teal-600)" }}>
+        <div className="card-header">
+          <div>
+            <h3 className="card-title">Human Review & Authorization</h3>
+            <p className="card-subtitle">
+              Mandatory workflow: Loan Servicing Agent review first → Relationship Manager final decision second.
+            </p>
+          </div>
+        </div>
+
+        {isTerminal ? (
+          <div className={`alert ${detail.status === "approved" ? "alert-success" : "alert-danger"}`}>
+            <strong>Final Decision Recorded ({formatStatusText(detail.status)}):</strong>{" "}
+            {detail.feedback || "No feedback recorded."}
+          </div>
+        ) : detail.status === "awaiting_info" ? (
+          <div className="alert alert-warning">
+            <strong>Awaiting Customer Clarification:</strong> {detail.clarification_prompt || "Waiting for customer reply."}
+          </div>
+        ) : (
+          <div className="grid-2">
+            {/* LSA Panel */}
+            <div className="card" style={{ background: "var(--surface-bg)" }}>
+              <h4 className="card-title" style={{ marginBottom: 6 }}>
+                Stage 1: Loan Servicing Agent Review
+              </h4>
+              {detail.lsa_review_completed ? (
+                <div className="alert alert-success">
+                  Mandatory LSA review is complete. Forwarded to Relationship Manager for final decision.
+                </div>
+              ) : session?.role !== "loan_servicing_agent" ? (
+                <div className="alert alert-info">
+                  Awaiting Loan Servicing Agent review. Only users with role <code>loan_servicing_agent</code> can complete Stage 1 (LSA cannot approve/reject).
+                </div>
+              ) : (
+                <form onSubmit={handleLsaSubmit} className="stack-md">
+                  <div className="field">
+                    <label htmlFor="lsa-action">LSA Review Action</label>
+                    <select
+                      id="lsa-action"
+                      className="select"
+                      value={lsaAction}
+                      onChange={(e) => setLsaAction(e.target.value)}
+                    >
+                      <option value="complete_review">Complete Review (Forward to RM)</option>
+                      <option value="clarify">Request Customer Clarification</option>
+                      <option value="escalate">Escalate & Forward to RM</option>
+                    </select>
+                  </div>
+                  {lsaAction === "clarify" && (
+                    <div className="field">
+                      <label htmlFor="lsa-clar-prompt">Clarification Prompt for Customer</label>
+                      <input
+                        id="lsa-clar-prompt"
+                        className="input"
+                        placeholder="Specify missing loan ID, dates, or explanation..."
+                        value={lsaClarPrompt}
+                        onChange={(e) => setLsaClarPrompt(e.target.value)}
+                        required
+                      />
+                    </div>
+                  )}
+                  <div className="field">
+                    <label htmlFor="lsa-notes">Review Notes</label>
+                    <textarea
+                      id="lsa-notes"
+                      rows={2}
+                      className="textarea"
+                      placeholder="Document evidence checks performed..."
+                      value={lsaNotes}
+                      onChange={(e) => setLsaNotes(e.target.value)}
+                    />
+                  </div>
+                  <button type="submit" className="btn btn-primary" disabled={!canLsaAct || submitting}>
+                    {submitting ? "Submitting..." : "Submit LSA Review"}
+                  </button>
+                </form>
+              )}
+            </div>
+
+            {/* RM Panel */}
+            <div className="card" style={{ background: "var(--surface-bg)" }}>
+              <h4 className="card-title" style={{ marginBottom: 6 }}>
+                Stage 2: Relationship Manager Decision
+              </h4>
+              {!isRm ? (
+                <div className="alert alert-info">
+                  Final approval/rejection belongs exclusively to <code>relationship_manager</code>. Your role (<code>{session?.role}</code>) cannot authorize decisions.
+                </div>
+              ) : !detail.lsa_review_completed ? (
+                <div className="alert alert-warning">
+                  <strong>Locked:</strong> Mandatory Loan Servicing Agent review must complete before the Relationship Manager can approve or reject this request.
+                </div>
+              ) : (
+                <form onSubmit={handleRmSubmit} className="stack-md">
+                  <div className="field">
+                    <label htmlFor="rm-decision">RM Decision</label>
+                    <select
+                      id="rm-decision"
+                      className="select"
+                      value={rmDecision}
+                      onChange={(e) => setRmDecision(e.target.value)}
+                    >
+                      <option value="approve">Approve Request (Terminal)</option>
+                      <option value="reject">Reject Request (Terminal)</option>
+                      <option value="escalate">Flag Escalation</option>
+                      <option value="clarify">Return for Customer Clarification</option>
+                    </select>
+                  </div>
+                  {rmDecision === "clarify" && (
+                    <div className="field">
+                      <label htmlFor="rm-clar">Clarification Prompt</label>
+                      <input
+                        id="rm-clar"
+                        className="input"
+                        value={rmClarPrompt}
+                        onChange={(e) => setRmClarPrompt(e.target.value)}
+                        required
+                      />
+                    </div>
+                  )}
+                  <div className="field">
+                    <label htmlFor="rm-feedback">
+                      Decision Rationale / Feedback {rmDecision === "reject" ? "(Required)" : ""}
+                    </label>
+                    <textarea
+                      id="rm-feedback"
+                      rows={2}
+                      className="textarea"
+                      placeholder="Record final decision rationale..."
+                      value={rmFeedback}
+                      onChange={(e) => setRmFeedback(e.target.value)}
+                      required={rmDecision === "reject"}
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className={`btn ${rmDecision === "reject" ? "btn-danger" : "btn-primary"}`}
+                    disabled={submitting}
+                  >
+                    {submitting ? "Recording..." : "Submit Final RM Decision"}
+                  </button>
+                </form>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Customer & Loan Profile + Deterministic Calculations */}
+      <div className="grid-2">
+        <section className="card">
+          <h3 className="card-title" style={{ marginBottom: 12 }}>Customer & Loan Details</h3>
+          {!customer && !loan ? (
+            <div className="alert alert-warning">Customer / loan records were not found in CSV storage.</div>
+          ) : (
+            <div className="stack-md" style={{ fontSize: 13 }}>
+              {customer && (
+                <div>
+                  <strong>{customer.full_name}</strong> ({customer.customer_id}) · {formatStatusText(customer.employment_type)} · Income{" "}
+                  {formatINR(customer.annual_income)} · {customer.city}
+                </div>
+              )}
+              {loan ? (
+                <div className="table-wrap">
+                  <table>
+                    <tbody>
+                      <tr>
+                        <th>Loan / Type</th>
+                        <td>
+                          {loan.loan_id} ({formatStatusText(loan.loan_type)})
+                        </td>
+                      </tr>
+                      <tr>
+                        <th>Principal / Rate / Term</th>
+                        <td className="tabular-nums">
+                          {formatINR(loan.principal)} · {loan.annual_rate}% · {loan.term_months} mo
+                        </td>
+                      </tr>
+                      <tr>
+                        <th>Calculated vs Stated EMI</th>
+                        <td className="tabular-nums">
+                          {formatINR(calc.calculated_emi)} vs {formatINR(loan.stated_emi)}{" "}
+                          {calc.emi_valid !== null && (
+                            <StatusBadge
+                              status={calc.emi_valid ? "verified" : "danger"}
+                              label={calc.emi_valid ? "Valid" : "Mismatch"}
+                            />
+                          )}
+                        </td>
+                      </tr>
+                      <tr>
+                        <th>Age / On-Time EMIs / DTI</th>
+                        <td className="tabular-nums">
+                          {loan.age_months ?? "Unknown"} mo · {loan.on_time_emi_count ?? "Unknown"} on-time ·{" "}
+                          {loan.dti_ratio !== null && loan.dti_ratio !== undefined ? `${loan.dti_ratio}%` : "Unknown"}
+                        </td>
+                      </tr>
+                      <tr>
+                        <th>Deferrals / Date Changes</th>
+                        <td className="tabular-nums">
+                          Consecutive: {loan.consecutive_deferred ?? "Unknown"} · Total deferrals: {loan.total_deferrals ?? "Unknown"} · Due:{" "}
+                          {loan.original_due_date || "—"}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="alert alert-warning">Loan details unavailable or missing.</div>
+              )}
+            </div>
+          )}
+        </section>
+
+        <section className="card">
+          <h3 className="card-title" style={{ marginBottom: 12 }}>Explainable AI Breakdown</h3>
+          <div className="stack-md" style={{ fontSize: 12.5 }}>
+            <div>
+              <strong>Verified Facts:</strong> Integration = <code>{explain.verified_facts?.integration_status || calc.integration_status || "unknown"}</code> · Met:{" "}
+              {(explain.verified_facts?.met_conditions || []).join(", ") || "none"} · Unmet:{" "}
+              {(explain.verified_facts?.unmet_conditions || []).join(", ") || "none"}
+            </div>
+            <div>
+              <strong>Unknown / Missing Info:</strong>{" "}
+              {(explain.unknown_information?.missing_information || detail.missing_information || []).join("; ") || "None"}
+            </div>
+            <div>
+              <strong>AI Narrative Summary ({explain.ai_summary_status || "disabled"}):</strong>{" "}
+              {explain.ai_narrative_summary || "Optional narrative summary disabled or gateway unavailable; deterministic workflow findings govern."}
+            </div>
+            <div>
+              <strong>Human Authority:</strong> {explain.human_decision_authority || "Human employees retain final decision authority."}
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Eligibility Conditions & Policy Citations */}
+      <div className="grid-2">
+        <section className="card">
+          <h3 className="card-title" style={{ marginBottom: 10 }}>Eligibility Assessment</h3>
+          <div className="stack-md" style={{ fontSize: 13 }}>
+            <div>
+              <strong style={{ color: "#065f46" }}>Met ({metConds.length})</strong>
+              {metConds.map((c, i) => (
+                <div key={i} style={{ marginTop: 4 }}>
+                  • <code>{c.rule}</code>: {c.reason}
+                </div>
+              ))}
+            </div>
+            <div>
+              <strong style={{ color: "#991b1b" }}>Unmet ({unmetConds.length})</strong>
+              {unmetConds.map((c, i) => (
+                <div key={i} style={{ marginTop: 4 }}>
+                  • <code>{c.rule}</code>: {c.reason}
+                </div>
+              ))}
+            </div>
+            <div>
+              <strong style={{ color: "#92400e" }}>Unknown ({unknownConds.length})</strong>
+              {unknownConds.map((c, i) => (
+                <div key={i} style={{ marginTop: 4 }}>
+                  • <code>{c.rule}</code>: {c.reason}
+                </div>
+              ))}
+            </div>
+            {infoNotes.length > 0 && (
+              <div>
+                <strong>Process / Disclosure Notes ({infoNotes.length})</strong>
+                {infoNotes.map((c, i) => (
+                  <div key={i} style={{ marginTop: 4, color: "var(--slate-600)" }}>
+                    • <code>{c.rule}</code> ({c.condition_type}): {c.reason}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section className="card">
+          <h3 className="card-title" style={{ marginBottom: 10 }}>Policy RAG Citations ({policyFindings.length})</h3>
+          {policyFindings.length === 0 ? (
+            <div className="alert alert-warning">No policy passages passed retrieval threshold.</div>
+          ) : (
+            <div className="stack-md">
+              {policyFindings.map((p, idx) => (
+                <div key={idx} style={{ border: "1px solid var(--slate-200)", borderRadius: 8, padding: 10, fontSize: 12.5 }}>
+                  <div style={{ fontWeight: 650, color: "var(--navy-900)" }}>
+                    {p.filename} · Page {p.page}{" "}
+                    {typeof p.distance === "number" && (
+                      <span style={{ fontWeight: 400, color: "var(--slate-500)" }}>(distance: {p.distance.toFixed(4)})</span>
+                    )}
+                  </div>
+                  <div style={{ marginTop: 4, color: "var(--slate-600)" }}>{p.text}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Payment History & Document Checklist */}
+      {payments.length > 0 && (
+        <section className="card">
+          <h3 className="card-title" style={{ marginBottom: 10 }}>Payment History ({payments.length})</h3>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Payment ID</th>
+                  <th>Period</th>
+                  <th>Due Date</th>
+                  <th>Paid Date</th>
+                  <th>Amount Paid</th>
+                  <th>Timeliness</th>
+                  <th>Change Reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                {payments.map((p) => (
+                  <tr key={p.payment_id}>
+                    <td>{p.payment_id}</td>
+                    <td>#{p.period_number}</td>
+                    <td>{formatDateOnly(p.due_date)}</td>
+                    <td>{formatDateOnly(p.paid_date)}</td>
+                    <td className="tabular-nums">{formatINR(p.amount_paid ?? p.amount)}</td>
+                    <td>
+                      <StatusBadge status={p.on_time ? "verified" : "expired"} label={p.on_time ? "On Time" : "Late"} />
+                    </td>
+                    <td>{p.payment_change_reason || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {checklist.length > 0 && (
+        <section className="card">
+          <h3 className="card-title" style={{ marginBottom: 10 }}>Document Checklist</h3>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Category</th>
+                  <th>Submitted</th>
+                  <th>Status</th>
+                  <th>Document ID</th>
+                  <th>Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                {checklist.map((d, i) => (
+                  <tr key={i}>
+                    <td style={{ fontWeight: 600 }}>{d.category}</td>
+                    <td>{d.submitted === null ? "Unknown" : d.submitted ? "Yes" : "No"}</td>
+                    <td>
+                      <StatusBadge status={d.status || "not_checked"} />
+                    </td>
+                    <td>{d.document_id || "—"}</td>
+                    <td style={{ fontSize: 12.5, color: "var(--slate-600)" }}>{d.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Immutable Audit Trail */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h3 className="card-title">Append-Only Audit Trail ({audit.length})</h3>
+            <p className="card-subtitle">Immutable agent findings, citations, and employee review events</p>
+          </div>
+        </div>
+        {audit.length === 0 ? (
+          <div className="alert alert-info">No audit events recorded yet.</div>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Seq</th>
+                  <th>Timestamp</th>
+                  <th>Event</th>
+                  <th>Actor</th>
+                  <th>Transition</th>
+                  <th>Summary</th>
+                </tr>
+              </thead>
+              <tbody>
+                {audit.map((ev) => (
+                  <tr key={ev.id}>
+                    <td className="tabular-nums">{ev.id}</td>
+                    <td>{formatDateTime(ev.created_at)}</td>
+                    <td>
+                      <code>{ev.event_type}</code>
+                    </td>
+                    <td>
+                      {ev.actor_id} ({ev.actor_role})
+                    </td>
+                    <td>{ev.from_status || ev.to_status ? `${ev.from_status || "—"} → ${ev.to_status || "—"}` : "—"}</td>
+                    <td>{ev.summary}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
