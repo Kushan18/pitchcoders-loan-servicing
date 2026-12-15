@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import sys
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend.app.agents.account_investigator import investigate_request
 from backend.app.agents.policy_agent import retrieve_policy as policy_retrieve_policy
+from backend.app.tools import document_tool
 
 VALID_REQUEST_TYPES = [
     "payment_change",
@@ -479,8 +481,17 @@ def _check_documentary_evidence(
     return met, [_cite(PCE_DOC_EVIDENCE_CITATION)], reason, PCE_DOC_EVIDENCE_CITATION
 
 
-def _generate_document_checklist_from_policy() -> Dict[str, Any]:
-    """Return the nine document categories and four process notes from required_documents_policy.pdf."""
+def _generate_document_checklist_from_policy(
+    customer_id: Optional[str] = None,
+    loan_id: Optional[str] = None,
+    employment_type: Optional[str] = None,
+    is_secured: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Return the nine document categories and four process notes from required_documents_policy.pdf.
+
+    When CSV document records exist for `customer_id`, populates actual submitted/verified/
+    expired/missing status from `document_submissions.csv` without ever inventing verification.
+    """
     document_specs = [
         ("Customer ID proof", "Aadhaar/PAN copy; the policy explicitly calls this a fictional example, not a universal requirement.", DOC_CUSTOMER_ID_CITATION, "conditional_example"),
         ("Address proof", "Utility bill or bank statement.", DOC_ADDRESS_PROOF_CITATION, "listed"),
@@ -492,38 +503,107 @@ def _generate_document_checklist_from_policy() -> Dict[str, Any]:
         ("Property documents", "Only if the loan is secured.", DOC_PROPERTY_DOCS_CITATION, "conditional_if_secured"),
         ("Valuation report", "Only if a valuation report is required.", DOC_VALUATION_REPORT_CITATION, "conditional_if_required"),
     ]
+
+    verification_result = None
+    if isinstance(customer_id, str) and customer_id.strip():
+        verification_result = document_tool.verify_submission(
+            customer_id.strip(),
+            [spec[0] for spec in document_specs],
+            loan_id=loan_id,
+        )
+    records_available = bool(verification_result and verification_result.get("records_available"))
+    category_status = (verification_result or {}).get("category_status", {})
+
     required_docs = []
     for category, description, citation, applicability in document_specs:
-        required_docs.append({
-            "category": category,
-            "description": description,
-            "applicability": applicability,
-            "submitted": None,
-            "verified": None,
-            "status": "not_checked",
-            "citation": _cite(citation),
-            "reason": "Submission and verification status are unknown because no actual document-submission records were supplied.",
-        })
+        note_desc = description
+        if category == "Latest 3 months salary slips" and employment_type == "self_employed":
+            note_desc += " Customer employment_type is self_employed (conditional)."
+        elif category == "Property documents" and is_secured is False:
+            note_desc += " Loan is unsecured (conditional)."
+
+        if records_available and category in category_status:
+            cat_info = category_status[category]
+            required_docs.append({
+                "category": category,
+                "description": note_desc,
+                "applicability": applicability,
+                "submitted": cat_info["submitted"],
+                "verified": cat_info["verified"],
+                "status": cat_info["status"],
+                "document_id": cat_info.get("document_id"),
+                "submission_date": cat_info.get("submission_date"),
+                "expiry_date": cat_info.get("expiry_date"),
+                "citation": _cite(citation),
+                "reason": cat_info["reason"],
+            })
+        else:
+            required_docs.append({
+                "category": category,
+                "description": note_desc,
+                "applicability": applicability,
+                "submitted": None,
+                "verified": None,
+                "status": "not_checked",
+                "citation": _cite(citation),
+                "reason": "Submission and verification status are unknown because no actual document-submission records were supplied.",
+            })
+
+    expired_count = len((verification_result or {}).get("expired", []))
+    expiry_note = (
+        f"{expired_count} expired document(s) detected in CSV (>6 months old); resubmission required."
+        if records_available and expired_count > 0
+        else (
+            "No expired documents detected in supplied CSV submissions."
+            if records_available
+            else "The policy states documents older than six months require resubmission; actual document dates were not supplied."
+        )
+    )
     process_specs = [
         ("Submission channel", DOC_SUBMISSION_PROCESS_CITATION, "The policy describes portal or in-branch submission; this does not prove a submission occurred."),
         ("Verification timeline", DOC_VERIFICATION_TIMELINE_CITATION, "The five-business-day timeline is a fictional process note, not proof that verification occurred."),
         ("Missing-document communication", DOC_MISSING_COMMUNICATION_CITATION, "The policy describes communication of missing documents; no communication record was supplied."),
-        ("Expired-document resubmission", DOC_EXPIRY_CITATION, "The policy states documents older than six months require resubmission; actual document dates were not supplied."),
+        ("Expired-document resubmission", DOC_EXPIRY_CITATION, expiry_note),
     ]
-    return {
-        "required_docs": required_docs,
-        "submitted_docs": [],
-        "missing_docs": [],
-        "process_requirements": [
-            {"requirement": name, "citation": _cite(citation), "note": note, "status": "not_verified"}
-            for name, citation, note in process_specs
-        ],
-        "explanation": (
+
+    if records_available and verification_result is not None:
+        explanation = (
+            "The checklist separates nine document categories from four process/timeline passages in "
+            "required_documents_policy.pdf (Page 1) and cross-checks actual CSV records: "
+            f"{verification_result['message']} "
+            + HUMAN_DECISION_NOTE
+        )
+        submitted_docs = verification_result.get("submitted", [])
+        missing_docs = verification_result.get("missing", [])
+    else:
+        explanation = (
             "The checklist separates nine document categories from four process/timeline passages in "
             "required_documents_policy.pdf (Page 1). These are fictional demonstration-policy statements. "
             "No submission or verification status is asserted because no document records were supplied. "
             + HUMAN_DECISION_NOTE
-        ),
+        )
+        submitted_docs = []
+        missing_docs = []
+
+    return {
+        "required_docs": required_docs,
+        "submitted_docs": submitted_docs,
+        "missing_docs": missing_docs,
+        "verified_docs": (verification_result or {}).get("verified", []),
+        "pending_docs": (verification_result or {}).get("pending", []),
+        "rejected_docs": (verification_result or {}).get("rejected", []),
+        "expired_docs": (verification_result or {}).get("expired", []),
+        "records_available": records_available,
+        "process_requirements": [
+            {
+                "requirement": name,
+                "citation": _cite(citation),
+                "note": note,
+                "status": "checked" if (records_available and name == "Expired-document resubmission") else "not_verified",
+            }
+            for name, citation, note in process_specs
+        ],
+        "explanation": explanation,
     }
 
 
@@ -580,6 +660,7 @@ def assess_eligibility(
     customer_id: str,
     loan_id: Optional[str] = None,
     supplied_loan_data: Optional[Dict[str, Any]] = None,
+    request_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Assess eligibility using retrieved account data and cited fictional policy rules.
 
@@ -630,25 +711,6 @@ def assess_eligibility(
     if not policy_available:
         missing.append("Relevant policy evidence was not returned by policy retrieval; escalate for policy review.")
 
-    checklist = _generate_document_checklist_from_policy()
-    if request_type == "documents_needed":
-        explanation = (
-            checklist["explanation"]
-            if policy_available
-            else f"Policy retrieval did not return verifiable passages; escalate for manual policy review. {checklist['explanation']}"
-        )
-        return _build_result(
-            "cannot_determine",
-            [],
-            [],
-            [],
-            policy_findings,
-            list(dict.fromkeys(missing)),
-            explanation,
-            checklist=checklist,
-            escalation_required=not policy_available,
-        )
-
     try:
         if supplied_loan_data is not None:
             investigation = investigate_request(
@@ -671,10 +733,48 @@ def assess_eligibility(
         investigation = {}
         missing.append("Account investigator returned no structured result.")
 
-    loan_details = investigation.get("loan_details")
-    if not isinstance(loan_details, dict):
+    customer_profile = investigation.get("customer_profile") if isinstance(investigation.get("customer_profile"), dict) else {}
+    raw_loan_details = investigation.get("loan_details")
+    loan_details_dict = dict(raw_loan_details) if isinstance(raw_loan_details, dict) else {}
+    effective_loan_id = investigation.get("loan_id") or loan_id
+
+    checklist = _generate_document_checklist_from_policy(
+        customer_id=customer_id if supplied_loan_data is None else None,
+        loan_id=effective_loan_id,
+        employment_type=customer_profile.get("employment_type"),
+        is_secured=loan_details_dict.get("is_secured"),
+    )
+    if request_type == "documents_needed":
+        if checklist.get("missing_docs"):
+            missing.append("missing_documents: " + ", ".join(checklist["missing_docs"]))
+        if checklist.get("expired_docs"):
+            missing.append("expired_documents_resubmission: " + ", ".join(checklist["expired_docs"]))
+        explanation = (
+            checklist["explanation"]
+            if policy_available
+            else f"Policy retrieval did not return verifiable passages; escalate for manual policy review. {checklist['explanation']}"
+        )
+        return _build_result(
+            "cannot_determine",
+            [],
+            [],
+            [],
+            policy_findings,
+            list(dict.fromkeys(missing)),
+            explanation,
+            checklist=checklist,
+            escalation_required=not policy_available,
+        )
+
+    if not isinstance(raw_loan_details, dict):
         loan_details = {}
         missing.append("loan_details were not returned by the account investigator.")
+    else:
+        loan_details = dict(raw_loan_details)
+    if isinstance(request_context, dict) and loan_details:
+        for req_key in ("requested_new_date", "request_date", "payment_change_evidence"):
+            if loan_details.get(req_key) is None and request_context.get(req_key) is not None:
+                loan_details[req_key] = request_context[req_key]
     investigator_missing = investigation.get("missing_information", [])
     if isinstance(investigator_missing, list):
         missing.extend(str(item) for item in investigator_missing if item)
@@ -913,8 +1013,8 @@ def _quick_tests() -> None:
     assert len(res_pc_missing["informational_findings"]) == 4
     print("PASS: Test 6 payment_change missing documentary evidence -> cannot_determine")
 
-    # 7. documents_needed: 9 required docs, submitted/verified=None (never claimed verified)
-    res_docs = assess_eligibility("documents_needed", "CUST-007")
+    # 7. documents_needed without CSV records: 9 required docs, submitted/verified=None (never claimed verified)
+    res_docs = assess_eligibility("documents_needed", "SYNTH-CUST-007")
     checklist = res_docs["document_checklist"]
     assert res_docs["eligibility_status"] == "cannot_determine"
     assert len(checklist["required_docs"]) == 9
@@ -922,8 +1022,15 @@ def _quick_tests() -> None:
     assert len(checklist["process_requirements"]) == 4
     print("PASS: Test 7 documents_needed checklist separates 9 categories & 4 process notes")
 
+    # 7b. documents_needed with real CSV customer verifies submitted/verified/missing docs
+    res_csv_docs = assess_eligibility("documents_needed", "CUST-001", "LOAN-001")
+    csv_checklist = res_csv_docs["document_checklist"]
+    assert csv_checklist["records_available"] is True
+    assert len(csv_checklist["verified_docs"]) > 0
+    print("PASS: Test 7b documents_needed integrates real CSV document submissions")
+
     # 8. Missing policy evidence -> cannot_determine and escalation_required=True
-    with patch("backend.app.agents.eligibility_document_agent.policy_retrieve_policy") as mock_pol:
+    with patch.object(sys.modules[__name__], "policy_retrieve_policy") as mock_pol:
         mock_pol.return_value = {"passages": [], "no_evidence": True, "escalation_required": True}
         res_no_pol = assess_eligibility(
             "loan_modification",

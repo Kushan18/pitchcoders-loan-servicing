@@ -409,6 +409,7 @@ def get_document_submissions(
     customer_id: str,
     loan_id: Optional[str] = None,
     csv_dir: Optional[Path] = None,
+    reference_date: Optional[date] = None,
 ) -> List[Dict[str, Any]]:
     cid = _clean_str(customer_id)
     if not cid:
@@ -418,10 +419,14 @@ def get_document_submissions(
     if loan_id is not None:
         lid = _clean_str(loan_id)
         matched = matched[matched["loan_id"].astype(str).str.strip() == lid]
-    return [_row_to_document(row) for _, row in matched.iterrows()]
+    return [_row_to_document(row, reference_date=reference_date) for _, row in matched.iterrows()]
 
 
-def get_document_by_id(document_id: str, csv_dir: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+def get_document_by_id(
+    document_id: str,
+    csv_dir: Optional[Path] = None,
+    reference_date: Optional[date] = None,
+) -> Optional[Dict[str, Any]]:
     did = _clean_str(document_id)
     if not did:
         return None
@@ -429,4 +434,4 @@ def get_document_by_id(document_id: str, csv_dir: Optional[Path] = None) -> Opti
     matched = df[df["document_id"].astype(str).str.strip() == did]
     if matched.empty:
         return None
-    return _row_to_document(matched.iloc[0])
+    return _row_to_document(matched.iloc[0], reference_date=reference_date)

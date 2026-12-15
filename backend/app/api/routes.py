@@ -22,6 +22,7 @@ from backend.app.schemas.workflow_actions import (
     NotificationResponse,
     RMDecisionRequest,
 )
+from backend.app.tools import csv_data_loader, document_tool, loan_data_tool
 from backend.app.tools.approval_tool import (
     AuthorizationActionError,
     InvalidApprovalActionError,
@@ -107,9 +108,14 @@ def _record_to_loan_response(record: Dict[str, Any]) -> LoanResponse:
         lsa_review_completed=record["lsa_review_completed"],
         escalation_required=record["escalation_required"],
         eligibility_status=state.get("eligibility_status"),
+        eligibility_conditions=state.get("eligibility_conditions") or {},
+        informational_findings=state.get("informational_findings") or [],
         policy_findings=state.get("policy_findings") or [],
         calculation_results=state.get("calculation_results") or {},
         document_checklist=state.get("document_status") or {},
+        customer_profile=state.get("customer_profile"),
+        loan_details=state.get("loan_details"),
+        payment_history=state.get("payment_history") or [],
         missing_information=state.get("missing_information") or [],
         clarification_prompt=state.get("clarification_prompt"),
         decision=state.get("decision"),
@@ -310,6 +316,66 @@ async def rm_decision_route(
 
 
 @router.get(
+    "/customers/{customer_id}/overview",
+    description="Retrieve customer profile, loans with deterministic EMI, payment history, document submissions, requests, and notifications",
+)
+async def customer_overview_route(
+    customer_id: str,
+    runner: LoanWorkflowRunner = Depends(get_workflow_runner),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Dict[str, Any]:
+    enforce_customer_ownership(user, customer_id)
+    try:
+        customer = csv_data_loader.get_customer(customer_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="CSV banking dataset store is temporarily unavailable",
+        ) from exc
+    if customer is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Customer '{customer_id}' was not found",
+        )
+
+    raw_loans = csv_data_loader.get_customer_loans(customer_id)
+    loans: List[Dict[str, Any]] = []
+    all_payments: List[Dict[str, Any]] = []
+    for loan in raw_loans:
+        enriched = dict(loan)
+        if all(enriched.get(k) is not None for k in ("principal", "annual_rate", "term_months")):
+            enriched["calculated_emi"] = loan_data_tool.calculate_emi(
+                enriched["principal"],
+                enriched["annual_rate"],
+                enriched["term_months"],
+            )
+        else:
+            enriched["calculated_emi"] = None
+        loans.append(enriched)
+        all_payments.extend(
+            csv_data_loader.get_payment_history(loan["loan_id"], customer_id=customer_id)
+        )
+
+    doc_summary = document_tool.verify_submission(customer_id)
+    req_records = runner.store.list_requests(customer_id=customer_id)
+    requests_list = [_record_to_loan_response(r).model_dump(mode="json") for r in req_records]
+
+    notifications: List[Dict[str, Any]] = []
+    for r in req_records:
+        notifications.extend(runner.store.get_notifications(r["request_id"]))
+    notifications.sort(key=lambda item: item.get("created_at") or "", reverse=True)
+
+    return {
+        "customer": customer,
+        "loans": loans,
+        "payment_history": all_payments,
+        "document_summary": doc_summary,
+        "requests": requests_list,
+        "notifications": notifications,
+    }
+
+
+@router.get(
     "/requests/{request_id}/audit",
     response_model=List[AuditEventResponse],
     description="Retrieve immutable append-only audit history for a request",
@@ -344,11 +410,22 @@ def _collect_readiness(runner: LoanWorkflowRunner) -> Dict[str, Any]:
     except Exception:
         rag_ok = False
 
+    csv_ok = False
+    csv_counts: Dict[str, int] = {}
+    try:
+        csv_report = csv_data_loader.validate_csv_datasets()
+        csv_ok = bool(csv_report.get("valid"))
+        csv_counts = dict(csv_report.get("counts") or {})
+    except Exception:
+        csv_ok = False
+
     return {
         "sqlite_ready": sqlite_ok,
         "sqlite_error": sqlite_err,
         "rag_ready": rag_ok,
         "rag_chunks": rag_chunks,
+        "csv_ready": csv_ok,
+        "csv_counts": csv_counts,
         "workflow_db": str(runner.db_path),
     }
 

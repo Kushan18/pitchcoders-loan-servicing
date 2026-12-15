@@ -41,7 +41,7 @@ class Subgroup4BWorkflowTests(unittest.TestCase):
             state = rec["state"]
             self.assertEqual(state["eligibility_status"], "cannot_determine")
             self.assertTrue(len(state["policy_findings"]) > 0)
-            self.assertEqual(state["calculation_results"].get("integration_status"), "pending_member2_csv")
+            self.assertEqual(state["calculation_results"].get("integration_status"), "csv_loaded")
             # Never auto-approved or auto-rejected by AI
             self.assertIsNone(state.get("decision"))
 

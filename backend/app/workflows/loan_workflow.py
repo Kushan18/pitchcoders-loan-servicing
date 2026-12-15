@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import os
 import time
 from datetime import datetime, timezone
@@ -272,6 +273,9 @@ class LoanWorkflowRunner:
                 "integration_status": res.get("integration_status"),
             }
             missing = list(dict.fromkeys([*(state.get("missing_information") or []), *(res.get("missing_information") or [])]))
+            resolved_loan_id = res.get("loan_id") or loan_id
+            if resolved_loan_id:
+                missing = [m for m in missing if m != "loan_id: loan identifier not provided in request context"]
             if "account_investigation" not in completed:
                 completed.append("account_investigation")
 
@@ -291,6 +295,7 @@ class LoanWorkflowRunner:
             )
 
             return {
+                "loan_id": resolved_loan_id,
                 "customer_profile": res.get("customer_profile"),
                 "loan_details": res.get("loan_details"),
                 "payment_history": res.get("payment_history") or [],
@@ -385,14 +390,20 @@ class LoanWorkflowRunner:
             supplied_loan, _, _ = _extract_supplied_fixtures(state)
 
             def _call() -> Dict[str, Any]:
+                kwargs: Dict[str, Any] = {"loan_id": loan_id}
+                try:
+                    sig_params = inspect.signature(self._eligibility_fn).parameters
+                    if "request_context" in sig_params:
+                        kwargs["request_context"] = state.get("context")
+                except (TypeError, ValueError):
+                    pass
                 if supplied_loan is not None:
-                    return self._eligibility_fn(
-                        request_type,
-                        customer_id,
-                        loan_id=loan_id,
-                        supplied_loan_data=supplied_loan,
-                    )
-                return self._eligibility_fn(request_type, customer_id, loan_id=loan_id)
+                    kwargs["supplied_loan_data"] = supplied_loan
+                return self._eligibility_fn(
+                    request_type,
+                    customer_id,
+                    **kwargs,
+                )
 
             res, retries_used, err = self._run_with_retries(req_id, "eligibility_document_agent", cycle, _call)
             if err is not None or res is None:
@@ -480,7 +491,7 @@ class LoanWorkflowRunner:
             else:
                 recommendation = (
                     f"CANNOT_DETERMINE — RECOMMEND HUMAN REVIEW / CLARIFICATION: Required evidence for '{request_type}' "
-                    "is incomplete or pending CSV data. Awaiting mandatory LSA review and RM final decision."
+                    "is incomplete or requires customer clarification. Awaiting mandatory LSA review and RM final decision."
                 )
 
             citations_str = ", ".join(
