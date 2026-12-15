@@ -1,0 +1,124 @@
+document_id,customer_id,loan_id,document_category,submission_date,expiry_date,verification_status
+DOC-0001,CUST-001,LOAN-001,Customer ID proof,2026-11-01,2027-05-01,verified
+DOC-0002,CUST-001,LOAN-001,Address proof,2026-11-01,2027-05-01,verified
+DOC-0003,CUST-001,LOAN-001,Latest 3 months salary slips,2026-11-01,2027-05-01,verified
+DOC-0004,CUST-001,LOAN-001,Form 16 / IT return acknowledgment,2026-11-01,2027-05-01,verified
+DOC-0005,CUST-001,LOAN-001,Bank statement showing income flow,2026-11-01,2027-05-01,verified
+DOC-0006,CUST-001,LOAN-001,Current loan statement,2026-11-01,2027-05-01,verified
+DOC-0007,CUST-001,LOAN-001,EMI payment history,2026-11-01,2027-05-01,verified
+DOC-0008,CUST-001,LOAN-002,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0009,CUST-001,LOAN-002,Address proof,2026-10-20,2027-04-20,verified
+DOC-0010,CUST-001,LOAN-002,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0011,CUST-001,LOAN-002,Form 16 / IT return acknowledgment,2026-10-20,2027-04-20,verified
+DOC-0012,CUST-001,LOAN-002,Property documents,2026-10-20,2027-04-20,verified
+DOC-0013,CUST-001,LOAN-002,Valuation report,2026-10-20,2027-04-20,verified
+DOC-0014,CUST-002,LOAN-003,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0015,CUST-002,LOAN-003,Address proof,2026-12-01,2027-06-01,pending
+DOC-0016,CUST-002,LOAN-003,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0017,CUST-002,LOAN-004,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0018,CUST-002,LOAN-004,Address proof,2026-10-20,2027-04-20,verified
+DOC-0019,CUST-002,LOAN-004,Latest 3 months salary slips,2026-01-15,2026-07-15,expired
+DOC-0020,CUST-002,LOAN-004,Form 16 / IT return acknowledgment,2026-10-20,2027-04-20,verified
+DOC-0021,CUST-002,LOAN-004,Property documents,2026-10-20,2027-04-20,verified
+DOC-0022,CUST-002,LOAN-004,Valuation report,2026-10-20,2027-04-20,verified
+DOC-0023,CUST-003,LOAN-005,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0024,CUST-003,LOAN-005,Address proof,2026-10-20,2027-04-20,verified
+DOC-0025,CUST-003,LOAN-005,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0026,CUST-003,LOAN-005,Form 16 / IT return acknowledgment,2026-11-10,2027-05-10,rejected
+DOC-0027,CUST-003,LOAN-005,Bank statement showing income flow,2026-10-20,2027-04-20,verified
+DOC-0028,CUST-003,LOAN-006,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0029,CUST-003,LOAN-006,Address proof,2026-12-01,2027-06-01,pending
+DOC-0030,CUST-003,LOAN-006,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0031,CUST-003,LOAN-006,Form 16 / IT return acknowledgment,2026-10-20,2027-04-20,verified
+DOC-0032,CUST-003,LOAN-006,Property documents,2026-10-20,2027-04-20,verified
+DOC-0033,CUST-003,LOAN-006,Valuation report,2026-10-20,2027-04-20,verified
+DOC-0034,CUST-004,LOAN-007,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0035,CUST-004,LOAN-007,Address proof,2026-10-20,2027-04-20,verified
+DOC-0036,CUST-004,LOAN-007,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0037,CUST-004,LOAN-007,Form 16 / IT return acknowledgment,2026-10-20,2027-04-20,verified
+DOC-0038,CUST-005,LOAN-008,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0039,CUST-005,LOAN-008,Address proof,2026-10-20,2027-04-20,verified
+DOC-0040,CUST-005,LOAN-008,Latest 3 months salary slips,2026-01-15,2026-07-15,expired
+DOC-0041,CUST-005,LOAN-008,Form 16 / IT return acknowledgment,2026-10-20,2027-04-20,verified
+DOC-0042,CUST-005,LOAN-008,Bank statement showing income flow,2026-10-20,2027-04-20,verified
+DOC-0043,CUST-006,LOAN-009,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0044,CUST-006,LOAN-009,Address proof,2026-12-01,2027-06-01,pending
+DOC-0045,CUST-006,LOAN-009,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0046,CUST-006,LOAN-009,Form 16 / IT return acknowledgment,2026-10-20,2027-04-20,verified
+DOC-0047,CUST-006,LOAN-009,Property documents,2026-10-20,2027-04-20,verified
+DOC-0048,CUST-006,LOAN-009,Valuation report,2026-10-20,2027-04-20,verified
+DOC-0049,CUST-007,LOAN-010,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0050,CUST-007,LOAN-010,Address proof,2026-10-20,2027-04-20,verified
+DOC-0051,CUST-007,LOAN-010,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0052,CUST-007,LOAN-010,Form 16 / IT return acknowledgment,2026-11-10,2027-05-10,rejected
+DOC-0053,CUST-007,LOAN-010,Property documents,2026-10-20,2027-04-20,verified
+DOC-0054,CUST-007,LOAN-010,Valuation report,2026-10-20,2027-04-20,verified
+DOC-0055,CUST-008,LOAN-011,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0056,CUST-008,LOAN-011,Address proof,2026-10-20,2027-04-20,verified
+DOC-0057,CUST-008,LOAN-011,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0058,CUST-008,LOAN-011,Form 16 / IT return acknowledgment,2026-10-20,2027-04-20,verified
+DOC-0059,CUST-008,LOAN-011,Property documents,2026-10-20,2027-04-20,verified
+DOC-0060,CUST-008,LOAN-011,Valuation report,2026-10-20,2027-04-20,verified
+DOC-0061,CUST-009,LOAN-012,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0062,CUST-009,LOAN-012,Address proof,2026-12-01,2027-06-01,pending
+DOC-0063,CUST-009,LOAN-012,Latest 3 months salary slips,2026-01-15,2026-07-15,expired
+DOC-0064,CUST-010,LOAN-013,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0065,CUST-010,LOAN-013,Address proof,2026-10-20,2027-04-20,verified
+DOC-0066,CUST-010,LOAN-013,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0067,CUST-010,LOAN-013,Form 16 / IT return acknowledgment,2026-10-20,2027-04-20,verified
+DOC-0068,CUST-010,LOAN-013,Property documents,2026-10-20,2027-04-20,verified
+DOC-0069,CUST-010,LOAN-013,Valuation report,2026-10-20,2027-04-20,verified
+DOC-0070,CUST-011,LOAN-014,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0071,CUST-011,LOAN-014,Address proof,2026-10-20,2027-04-20,verified
+DOC-0072,CUST-011,LOAN-014,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0073,CUST-011,LOAN-014,Form 16 / IT return acknowledgment,2026-10-20,2027-04-20,verified
+DOC-0074,CUST-011,LOAN-014,Property documents,2026-10-20,2027-04-20,verified
+DOC-0075,CUST-011,LOAN-014,Valuation report,2026-10-20,2027-04-20,verified
+DOC-0076,CUST-012,LOAN-015,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0077,CUST-012,LOAN-015,Address proof,2026-12-01,2027-06-01,pending
+DOC-0078,CUST-012,LOAN-015,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0079,CUST-013,LOAN-016,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0080,CUST-013,LOAN-016,Address proof,2026-10-20,2027-04-20,verified
+DOC-0081,CUST-013,LOAN-016,Latest 3 months salary slips,2026-01-15,2026-07-15,expired
+DOC-0082,CUST-013,LOAN-016,Form 16 / IT return acknowledgment,2026-10-20,2027-04-20,verified
+DOC-0083,CUST-013,LOAN-016,Property documents,2026-10-20,2027-04-20,verified
+DOC-0084,CUST-013,LOAN-016,Valuation report,2026-10-20,2027-04-20,verified
+DOC-0085,CUST-014,LOAN-017,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0086,CUST-014,LOAN-017,Address proof,2026-10-20,2027-04-20,verified
+DOC-0087,CUST-014,LOAN-017,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0088,CUST-014,LOAN-017,Form 16 / IT return acknowledgment,2026-10-20,2027-04-20,verified
+DOC-0089,CUST-014,LOAN-017,Property documents,2026-10-20,2027-04-20,verified
+DOC-0090,CUST-014,LOAN-017,Valuation report,2026-10-20,2027-04-20,verified
+DOC-0091,CUST-015,LOAN-018,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0092,CUST-015,LOAN-018,Address proof,2026-12-01,2027-06-01,pending
+DOC-0093,CUST-015,LOAN-018,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0094,CUST-016,LOAN-019,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0095,CUST-016,LOAN-019,Address proof,2026-10-20,2027-04-20,verified
+DOC-0096,CUST-016,LOAN-019,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0097,CUST-016,LOAN-019,Form 16 / IT return acknowledgment,2026-10-20,2027-04-20,verified
+DOC-0098,CUST-016,LOAN-019,Property documents,2026-10-20,2027-04-20,verified
+DOC-0099,CUST-016,LOAN-019,Valuation report,2026-10-20,2027-04-20,verified
+DOC-0100,CUST-017,LOAN-020,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0101,CUST-017,LOAN-020,Address proof,2026-10-20,2027-04-20,verified
+DOC-0102,CUST-017,LOAN-020,Latest 3 months salary slips,2026-01-15,2026-07-15,expired
+DOC-0103,CUST-017,LOAN-020,Form 16 / IT return acknowledgment,2026-11-10,2027-05-10,rejected
+DOC-0104,CUST-017,LOAN-020,Property documents,2026-10-20,2027-04-20,verified
+DOC-0105,CUST-017,LOAN-020,Valuation report,2026-10-20,2027-04-20,verified
+DOC-0106,CUST-018,LOAN-021,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0107,CUST-018,LOAN-021,Address proof,2026-12-01,2027-06-01,pending
+DOC-0108,CUST-018,LOAN-021,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0109,CUST-019,LOAN-022,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0110,CUST-019,LOAN-022,Address proof,2026-10-20,2027-04-20,verified
+DOC-0111,CUST-019,LOAN-022,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0112,CUST-019,LOAN-022,Form 16 / IT return acknowledgment,2026-10-20,2027-04-20,verified
+DOC-0113,CUST-019,LOAN-022,Property documents,2026-10-20,2027-04-20,verified
+DOC-0114,CUST-019,LOAN-022,Valuation report,2026-10-20,2027-04-20,verified
+DOC-0115,CUST-020,LOAN-023,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0116,CUST-020,LOAN-023,Address proof,2026-10-20,2027-04-20,verified
+DOC-0117,CUST-020,LOAN-023,Latest 3 months salary slips,2026-10-20,2027-04-20,verified
+DOC-0118,CUST-020,LOAN-023,Form 16 / IT return acknowledgment,2026-10-20,2027-04-20,verified
+DOC-0119,CUST-020,LOAN-023,Property documents,2026-10-20,2027-04-20,verified
+DOC-0120,CUST-020,LOAN-023,Valuation report,2026-10-20,2027-04-20,verified
+DOC-0121,CUST-021,LOAN-024,Customer ID proof,2026-10-20,2027-04-20,verified
+DOC-0122,CUST-021,LOAN-024,Address proof,2026-12-01,2027-06-01,pending
+DOC-0123,CUST-021,LOAN-024,Latest 3 months salary slips,2026-01-15,2026-07-15,expired
