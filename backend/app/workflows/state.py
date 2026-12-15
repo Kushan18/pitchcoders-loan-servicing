@@ -3,7 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional, TypedDict, Union
+from typing import Any, Dict, List, Optional, Set, TypedDict, Union
 
 
 class StateStatus(str, Enum):
@@ -15,6 +15,68 @@ class StateStatus(str, Enum):
     APPROVED = "approved"
     REJECTED = "rejected"
     RESOLVED = "resolved"
+
+
+class ReviewStage(str, Enum):
+    """Two-stage human review progression inside awaiting_approval."""
+    NOT_STARTED = "not_started"
+    PENDING_LSA_REVIEW = "pending_lsa_review"
+    PENDING_RM_DECISION = "pending_rm_decision"
+    DECIDED = "decided"
+
+
+TERMINAL_DECISION_STATUSES: Set[StateStatus] = {
+    StateStatus.APPROVED,
+    StateStatus.REJECTED,
+}
+
+ALLOWED_TRANSITIONS: Dict[StateStatus, Set[StateStatus]] = {
+    StateStatus.SUBMITTED: {
+        StateStatus.UNDER_INVESTIGATION,
+        StateStatus.AWAITING_INFO,
+        StateStatus.AWAITING_APPROVAL,
+    },
+    StateStatus.UNDER_INVESTIGATION: {
+        StateStatus.AWAITING_INFO,
+        StateStatus.AWAITING_APPROVAL,
+    },
+    StateStatus.AWAITING_INFO: {
+        StateStatus.UNDER_INVESTIGATION,
+        StateStatus.AWAITING_APPROVAL,
+    },
+    StateStatus.AWAITING_APPROVAL: {
+        StateStatus.AWAITING_INFO,
+        StateStatus.AWAITING_APPROVAL,
+        StateStatus.APPROVED,
+        StateStatus.REJECTED,
+    },
+    # Final human decision outcomes remain preserved (never auto-overwritten with resolved)
+    StateStatus.APPROVED: set(),
+    StateStatus.REJECTED: set(),
+    StateStatus.RESOLVED: set(),
+}
+
+
+def validate_transition(
+    from_status: Union[StateStatus, str, None],
+    to_status: Union[StateStatus, str],
+) -> StateStatus:
+    """Validate and normalize a StateStatus transition."""
+    to_enum = StateStatus(to_status) if isinstance(to_status, str) else to_status
+    if not isinstance(to_enum, StateStatus):
+        raise TypeError("to_status must be StateStatus enum or string")
+
+    if from_status is None:
+        return to_enum
+
+    from_enum = StateStatus(from_status) if isinstance(from_status, str) else from_status
+    if from_enum == to_enum:
+        return to_enum
+    if to_enum not in ALLOWED_TRANSITIONS.get(from_enum, set()):
+        raise ValueError(
+            f"Invalid workflow status transition: '{from_enum.value}' -> '{to_enum.value}'"
+        )
+    return to_enum
 
 
 # ---------------------------------------------------------------------------
@@ -33,18 +95,37 @@ class WorkflowState(TypedDict, total=False):
     """
     request_id: str
     customer_id: str
+    loan_id: Optional[str]
     request_type: str
-    customer_profile: Dict[str, Any]
-    loan_details: Dict[str, Any]
+    context: Dict[str, Any]
+    customer_profile: Optional[Dict[str, Any]]
+    loan_details: Optional[Dict[str, Any]]
     payment_history: List[Dict[str, Any]]
     policy_findings: List[Dict[str, Any]]
-    eligibility_conditions: Dict[str, List[str]]
-    document_status: Dict[str, List[str]]
+    eligibility_status: Optional[str]
+    eligibility_conditions: Dict[str, List[Any]]
+    unknown_conditions: List[Dict[str, Any]]
+    informational_findings: List[Dict[str, Any]]
+    document_status: Dict[str, Any]
     calculation_results: Dict[str, Any]
+    missing_information: List[str]
+    escalation_required: bool
     recommendation: str
     explanation: str
     status: StateStatus
     status_history: List[Dict[str, Any]]
+    review_stage: str
+    lsa_review: Optional[Dict[str, Any]]
+    completed_stages: List[str]
+    clarification_prompt: Optional[str]
+    clarification_response: Optional[Dict[str, Any]]
+    retry_count: int
+    last_error: Optional[str]
+    decision: Optional[str]
+    feedback: Optional[str]
+    decided_by: Optional[str]
+    decided_at: Optional[datetime]
+    version: int
     created_at: Optional[datetime]
     updated_at: Optional[datetime]
 
@@ -61,18 +142,37 @@ def _deep_defaults() -> Dict[str, Any]:
     return {
         "request_id": "",
         "customer_id": "",
+        "loan_id": None,
         "request_type": "",
+        "context": {},
         "customer_profile": {},
         "loan_details": {},
         "payment_history": [],
         "policy_findings": [],
-        "eligibility_conditions": {"met": [], "unmet": []},
+        "eligibility_status": None,
+        "eligibility_conditions": {"met": [], "unmet": [], "unknown": []},
+        "unknown_conditions": [],
+        "informational_findings": [],
         "document_status": {"required": [], "submitted": [], "missing": []},
         "calculation_results": {},
+        "missing_information": [],
+        "escalation_required": False,
         "recommendation": "",
         "explanation": "",
         "status": StateStatus.SUBMITTED,
         "status_history": [],
+        "review_stage": ReviewStage.NOT_STARTED.value,
+        "lsa_review": None,
+        "completed_stages": [],
+        "clarification_prompt": None,
+        "clarification_response": None,
+        "retry_count": 0,
+        "last_error": None,
+        "decision": None,
+        "feedback": None,
+        "decided_by": None,
+        "decided_at": None,
+        "version": 1,
         "created_at": None,
         "updated_at": None,
     }
@@ -188,6 +288,9 @@ def deserialize_state(data: dict) -> Dict[str, Any]:
         elif key == "updated_at":
             if val is not None:
                 state["updated_at"] = val
+        elif key == "decided_at":
+            if val is not None:
+                state["decided_at"] = val
         elif key == "status":
             if isinstance(val, str):
                 try:
