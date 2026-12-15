@@ -4,3 +4,7 @@ __pycache__/
 *.pyc
 chroma_db/
 backend/data/workflow/*.db*
+node_modules/
+dist/
+.vite/
+*.local
