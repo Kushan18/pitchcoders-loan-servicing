@@ -72,7 +72,7 @@ export function TokenLoginView({ onLogin, initialError = "" }) {
               id="customer-bearer-token"
               rows={3}
               className="textarea"
-              placeholder="Paste token output (<payload_b64>.<signature_b64>)"
+              placeholder="Paste signed JWT token (<header>.<payload>.<signature>)"
               value={tokenInput}
               onChange={(e) => setTokenInput(e.target.value)}
               required
