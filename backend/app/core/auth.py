@@ -198,3 +198,36 @@ def enforce_customer_ownership(user: AuthenticatedUser, target_customer_id: str)
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Customers can only access their own loan servicing requests",
         )
+
+
+def _cli_main() -> int:
+    """Supported developer CLI for generating scoped, expiring test/demo Bearer tokens."""
+    import argparse
+    import sys
+
+    if _get_app_env() == "production":
+        print("Error: development token CLI is disabled when APP_ENV=production", file=sys.stderr)
+        return 1
+
+    parser = argparse.ArgumentParser(
+        description="Generate a signed non-production Bearer token for local POC testing."
+    )
+    parser.add_argument("--role", required=True, choices=sorted(VALID_ROLES))
+    parser.add_argument("--actor-id", required=True, help="Actor identifier (e.g. lsa-01, rm-01, cust-01)")
+    parser.add_argument("--customer-id", default=None, help="Required when --role customer")
+    parser.add_argument("--expires-in", type=int, default=3600, help="Token lifetime in seconds (default: 3600)")
+    args = parser.parse_args()
+
+    token = create_access_token(
+        actor_id=args.actor_id,
+        role=args.role,
+        customer_id=args.customer_id,
+        expires_in_seconds=args.expires_in,
+        env="development",
+    )
+    print(token)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())

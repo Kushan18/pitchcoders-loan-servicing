@@ -112,6 +112,7 @@ class WorkflowState(TypedDict, total=False):
     escalation_required: bool
     recommendation: str
     explanation: str
+    explainability: Dict[str, Any]
     status: StateStatus
     status_history: List[Dict[str, Any]]
     review_stage: str
@@ -159,6 +160,7 @@ def _deep_defaults() -> Dict[str, Any]:
         "escalation_required": False,
         "recommendation": "",
         "explanation": "",
+        "explainability": {},
         "status": StateStatus.SUBMITTED,
         "status_history": [],
         "review_stage": ReviewStage.NOT_STARTED.value,

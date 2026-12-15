@@ -221,6 +221,15 @@ class WorkflowStore:
         self.db_path = Path(db_path) if db_path else DEFAULT_WORKFLOW_DB_PATH
         init_db(self.db_path)
 
+    def check_health(self) -> bool:
+        """Verify live SQLite connectivity and schema availability."""
+        with self._read_conn() as conn:
+            row = conn.execute("SELECT 1 AS ok").fetchone()
+            table = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='requests'"
+            ).fetchone()
+            return bool(row and row["ok"] == 1 and table is not None)
+
     @contextmanager
     def _write_tx(self) -> Iterator[sqlite3.Connection]:
         conn = get_connection(self.db_path)

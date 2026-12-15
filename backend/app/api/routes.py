@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+import sqlite3
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
@@ -31,6 +32,7 @@ from backend.app.workflows.loan_workflow import ClarificationError, LoanWorkflow
 from backend.app.workflows.persistence import (
     ConcurrencyConflictError,
     IdempotencyConflictError,
+    PersistenceError,
     RequestNotFoundError,
 )
 from backend.app.workflows.state import StateStatus
@@ -66,6 +68,11 @@ def _raise_http_for_error(exc: Exception) -> None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     if isinstance(exc, (InvalidApprovalActionError, ClarificationError, ValueError)):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if isinstance(exc, (sqlite3.Error, PersistenceError)):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Workflow persistence store is temporarily unavailable",
+        ) from exc
     raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
 
 
@@ -90,6 +97,7 @@ def _record_to_loan_response(record: Dict[str, Any]) -> LoanResponse:
         error=state.get("last_error"),
         recommendation=state.get("recommendation") or None,
         explanation=state.get("explanation") or None,
+        explainability=state.get("explainability") or None,
         current_step_detail=f"Request type: {record['request_type']} | review_stage: {record['review_stage']}",
         audit_summary=audit_summary,
         customer_id=record["customer_id"],
@@ -319,22 +327,54 @@ async def audit_history_route(
     return [AuditEventResponse(**ev) for ev in events]
 
 
-@router.get("/health", status_code=200, description="Health and readiness check endpoint")
-async def health_check(request: Request) -> dict:
-    """Report service, workflow SQLite persistence, and policy RAG readiness."""
-    runner = get_workflow_runner(request)
+def _collect_readiness(runner: LoanWorkflowRunner) -> Dict[str, Any]:
+    sqlite_ok = False
+    sqlite_err = None
+    try:
+        sqlite_ok = runner.store.check_health()
+    except Exception as exc:
+        sqlite_err = type(exc).__name__
+
+    rag_ok = False
+    rag_chunks = 0
     try:
         rag_stats = vector_store.get_chunk_stats()
-        rag_ok = rag_stats.get("total_chunks", 0) > 0
-    except Exception as exc:
-        rag_stats = {"error": str(exc)}
+        rag_chunks = int(rag_stats.get("total_chunks", 0))
+        rag_ok = rag_chunks > 0
+    except Exception:
         rag_ok = False
 
     return {
-        "status": "ok",
+        "sqlite_ready": sqlite_ok,
+        "sqlite_error": sqlite_err,
+        "rag_ready": rag_ok,
+        "rag_chunks": rag_chunks,
+        "workflow_db": str(runner.db_path),
+    }
+
+
+@router.get("/health", status_code=200, description="Health and dependency status endpoint")
+async def health_check(request: Request) -> dict:
+    """Report service, SQLite persistence, and policy RAG health."""
+    runner = get_workflow_runner(request)
+    info = _collect_readiness(runner)
+    overall = "ok" if (info["sqlite_ready"] and info["rag_ready"]) else "degraded"
+    return {
+        "status": overall,
         "service": "Autonomous Loan Servicing System Backend",
         "version": "Group 4 – Workflow & HITL",
-        "workflow_db": str(runner.db_path),
-        "rag_ready": rag_ok,
-        "rag_chunks": rag_stats.get("total_chunks", 0),
+        **info,
     }
+
+
+@router.get("/ready", status_code=200, description="Readiness probe verifying SQLite and ChromaDB")
+async def readiness_check(request: Request) -> dict:
+    """Return 200 only when both SQLite workflow DB and ChromaDB policy index are ready."""
+    runner = get_workflow_runner(request)
+    info = _collect_readiness(runner)
+    if not (info["sqlite_ready"] and info["rag_ready"]):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"status": "not_ready", **info},
+        )
+    return {"status": "ready", **info}

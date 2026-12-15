@@ -54,6 +54,12 @@ class LoanResponse(BaseModel):
         None, 
         description="Evidence-backed explanation with policy references (when available)"
     )
+
+    #: Structured Explainable AI breakdown
+    explainability: Optional[Dict[str, Any]] = Field(
+        None,
+        description="Structured breakdown distinguishing facts, calculations, policy citations, unknowns, AI summary, and human authority",
+    )
     
     #: Current investigation step or sub-status
     current_step_detail: Optional[str] = Field(

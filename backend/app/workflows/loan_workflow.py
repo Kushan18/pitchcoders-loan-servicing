@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -13,6 +15,7 @@ from backend.app.agents import (
     policy_agent,
     supervisor,
 )
+from backend.app.core.llm_client import get_llm_client
 from backend.app.tools.approval_tool import (
     ALLOWED_LSA_ACTIONS,
     ALLOWED_RM_DECISIONS,
@@ -89,12 +92,21 @@ class LoanWorkflowRunner:
         investigate_fn: Optional[Callable[..., Dict[str, Any]]] = None,
         policy_fn: Optional[Callable[..., Dict[str, Any]]] = None,
         eligibility_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+        retry_backoff_base_seconds: float = 0.05,
+        enable_llm_summary: Optional[bool] = None,
+        llm_client: Optional[Any] = None,
     ) -> None:
         self.db_path = Path(db_path) if db_path else DEFAULT_WORKFLOW_DB_PATH
         self.store = WorkflowStore(self.db_path)
         self._investigate_fn = investigate_fn or account_investigator.investigate_request
         self._policy_fn = policy_fn or policy_agent.retrieve_policy
         self._eligibility_fn = eligibility_fn or eligibility_document_agent.assess_eligibility
+        self.retry_backoff_base_seconds = max(0.0, float(retry_backoff_base_seconds))
+        if enable_llm_summary is None:
+            self.enable_llm_summary = os.getenv("ENABLE_LLM_SUMMARY", "false").strip().lower() == "true"
+        else:
+            self.enable_llm_summary = bool(enable_llm_summary)
+        self._llm_client = llm_client
 
     def _record_stage_audit(
         self,
@@ -128,22 +140,34 @@ class LoanWorkflowRunner:
         cycle: int,
         fn: Callable[[], Dict[str, Any]],
     ) -> Tuple[Optional[Dict[str, Any]], int, Optional[str]]:
-        """Execute a tool/agent step with up to MAX_TOOL_ATTEMPTS retries."""
+        """Execute a tool/agent step with up to MAX_TOOL_ATTEMPTS and exponential backoff."""
         last_err: Optional[str] = None
         for attempt in range(1, MAX_TOOL_ATTEMPTS + 1):
             try:
                 return fn(), attempt - 1, None
             except Exception as exc:
                 last_err = f"{type(exc).__name__}: {exc}"
+                backoff = (
+                    self.retry_backoff_base_seconds * (2 ** (attempt - 1))
+                    if attempt < MAX_TOOL_ATTEMPTS
+                    else 0.0
+                )
                 self._record_stage_audit(
                     request_id,
                     event_type="tool_error",
                     actor_id=stage_name,
                     actor_role="agent",
                     summary=f"{stage_name} failed on attempt {attempt}/{MAX_TOOL_ATTEMPTS}: {last_err}",
-                    payload={"stage": stage_name, "attempt": attempt, "error": last_err},
+                    payload={
+                        "stage": stage_name,
+                        "attempt": attempt,
+                        "backoff_seconds": backoff,
+                        "error": last_err,
+                    },
                     idempotency_key=f"tool_error:{request_id}:{stage_name}:c{cycle}:a{attempt}",
                 )
+                if backoff > 0:
+                    time.sleep(backoff)
         return None, MAX_TOOL_ATTEMPTS, last_err
 
     def _build_graph(self, checkpointer: Any):
@@ -473,6 +497,58 @@ class LoanWorkflowRunner:
             explanation_parts.append("AI provides recommendations only; authorized human employees retain final decision authority.")
             full_explanation = " ".join(part.strip() for part in explanation_parts if part and part.strip())
 
+            elig_conditions = state.get("eligibility_conditions") or {}
+            ai_summary: Optional[str] = None
+            ai_summary_status = "disabled"
+            if self.enable_llm_summary:
+                try:
+                    client = self._llm_client or get_llm_client()
+                    prompt_text = (
+                        f"Summarize this loan servicing investigation in 2 concise sentences without "
+                        f"inventing figures or approving/rejecting: request_type={request_type}, "
+                        f"eligibility_status={elig_status}, recommendation={recommendation}, "
+                        f"citations={citations_str}."
+                    )
+                    ai_summary = client.generate(
+                        prompt_text,
+                        system="You are an assistant summarizing verified loan servicing evidence. Never approve or reject.",
+                        timeout=2.0,
+                    )
+                    ai_summary_status = "generated"
+                except Exception as exc:
+                    ai_summary = None
+                    ai_summary_status = f"gateway_unavailable ({type(exc).__name__})"
+
+            explainability = {
+                "verified_facts": {
+                    "customer_id": state.get("customer_id"),
+                    "loan_id": state.get("loan_id"),
+                    "request_type": request_type,
+                    "integration_status": calc_results.get("integration_status"),
+                    "met_conditions": [c.get("rule") for c in (elig_conditions.get("met") or [])],
+                    "unmet_conditions": [c.get("rule") for c in (elig_conditions.get("unmet") or [])],
+                },
+                "deterministic_calculations": calc_results,
+                "policy_evidence": [
+                    {
+                        "filename": p.get("filename"),
+                        "page": p.get("page"),
+                        "distance": p.get("distance"),
+                        "excerpt": (p.get("text") or "")[:240],
+                    }
+                    for p in policy_findings
+                ],
+                "unknown_information": {
+                    "unknown_conditions": [c.get("rule") for c in (state.get("unknown_conditions") or [])],
+                    "missing_information": missing,
+                },
+                "ai_narrative_summary": ai_summary,
+                "ai_summary_status": ai_summary_status,
+                "human_decision_authority": (
+                    "Mandatory Loan Servicing Agent review followed by Relationship Manager final decision required."
+                ),
+            }
+
             updated = update_status(dict(state), StateStatus.AWAITING_APPROVAL, actor="workflow")
             completed = list(state.get("completed_stages") or [])
             if "build_recommendation" not in completed:
@@ -491,6 +567,7 @@ class LoanWorkflowRunner:
                     "escalation_required": escalate,
                     "policy_citations": citations_str,
                     "calculation_results": calc_results,
+                    "ai_summary_status": ai_summary_status,
                 },
                 idempotency_key=f"stage:build_recommendation:{req_id}:c{cycle}",
             )
@@ -499,6 +576,7 @@ class LoanWorkflowRunner:
                 "eligibility_status": elig_status,
                 "recommendation": recommendation,
                 "explanation": full_explanation,
+                "explainability": explainability,
                 "status": StateStatus.AWAITING_APPROVAL,
                 "status_history": updated["status_history"],
                 "review_stage": ReviewStage.PENDING_LSA_REVIEW.value,

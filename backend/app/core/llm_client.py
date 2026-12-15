@@ -29,12 +29,13 @@ class FreeLLMAPIClient:
         self.model = settings["freellmapi_model"]
         self.api_key = settings["freellmapi_api_key"]
     
-    def generate(self, prompt: str, system: Optional[str] = None) -> str:
+    def generate(self, prompt: str, system: Optional[str] = None, timeout: float = 30.0) -> str:
         """Send a chat completion request to the FreeLLMAPI gateway.
         
         Args:
             prompt: The user prompt
             system: Optional system prompt
+            timeout: Request timeout in seconds
             
         Returns:
             The model's response text
@@ -61,7 +62,7 @@ class FreeLLMAPIClient:
         }
         
         try:
-            response = requests.post(url, json=payload, headers=headers, timeout=30)
+            response = requests.post(url, json=payload, headers=headers, timeout=timeout)
             response.raise_for_status()
             data = response.json()
             return data["choices"][0]["message"]["content"]
