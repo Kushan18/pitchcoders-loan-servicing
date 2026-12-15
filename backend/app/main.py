@@ -7,6 +7,8 @@ from backend.app.core.config import get_settings, FREEllmAPI_BASE_URL, FREEllmAP
 from backend.app.core.llm_client import FreeLLMAPIClient, get_llm_client
 from backend.app.core.prompts import format_agent_prompt
 from backend.app.api.routes import router
+from backend.app.workflows.loan_workflow import LoanWorkflowRunner
+from backend.app.workflows.persistence import init_db
 from backend.app.workflows.state import create_state, StateStatus, WorkflowState
 
 # ---------------------------------------------------------------------------
@@ -58,6 +60,11 @@ def create_app() -> FastAPI:
         llm_client = get_llm_client()
         print(f"LLM client initialized: {type(llm_client).__name__}")
         
+        # Initialize persistent workflow database and LangGraph runner
+        if getattr(app.state, "workflow_runner", None) is None:
+            init_db()
+            app.state.workflow_runner = LoanWorkflowRunner()
+
         # Print startup summary
         print("=" * 50)
         print("Autonomous Loan Servicing System – Phase 1 Started")

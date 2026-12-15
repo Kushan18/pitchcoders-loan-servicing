@@ -66,6 +66,24 @@ class LoanResponse(BaseModel):
         None, 
         description="Brief audit trail summary (optional)"
     )
+
+    #: Extended Group 4 investigation & HITL fields
+    customer_id: Optional[str] = Field(None, description="Customer identifier")
+    loan_id: Optional[str] = Field(None, description="Loan identifier")
+    request_type: Optional[str] = Field(None, description="Official servicing request type")
+    review_stage: Optional[str] = Field(None, description="Human review stage progression")
+    lsa_review_completed: Optional[bool] = Field(None, description="Whether mandatory LSA review is complete")
+    escalation_required: Optional[bool] = Field(None, description="Whether manual escalation is required")
+    eligibility_status: Optional[str] = Field(None, description="eligible | ineligible | cannot_determine")
+    policy_findings: Optional[List[Dict[str, Any]]] = Field(None, description="Retrieved RAG policy citations")
+    calculation_results: Optional[Dict[str, Any]] = Field(None, description="Deterministic financial calculation outputs")
+    document_checklist: Optional[Dict[str, Any]] = Field(None, description="Policy document checklist")
+    missing_information: Optional[List[str]] = Field(None, description="Explicit missing or pending information")
+    clarification_prompt: Optional[str] = Field(None, description="Pending clarification prompt for customer")
+    decision: Optional[str] = Field(None, description="Final human decision (approved / rejected)")
+    feedback: Optional[str] = Field(None, description="Employee decision feedback")
+    version: Optional[int] = Field(None, description="Optimistic concurrency version")
+    updated_at: Optional[datetime] = Field(None, description="Last workflow update timestamp")
     
     #: Model example for documentation
     model_config = {

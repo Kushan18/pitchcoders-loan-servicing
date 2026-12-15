@@ -1,129 +1,340 @@
 from __future__ import annotations
 
 import datetime
-import uuid
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 
+from backend.app.core.auth import (
+    AuthenticatedUser,
+    enforce_customer_ownership,
+    get_current_user,
+    require_roles,
+)
+from backend.app.rag import vector_store
 from backend.app.schemas.loan_request import LoanRequest
 from backend.app.schemas.loan_response import LoanResponse
-from backend.app.workflows.state import create_state, StateStatus, deserialize_state, serialize_state
+from backend.app.schemas.workflow_actions import (
+    AuditEventResponse,
+    ClarificationSubmitRequest,
+    LSAReviewRequest,
+    NotificationResponse,
+    RMDecisionRequest,
+)
+from backend.app.tools.approval_tool import (
+    AuthorizationActionError,
+    InvalidApprovalActionError,
+    ReviewPrerequisiteError,
+    get_employee_queue,
+)
+from backend.app.workflows.loan_workflow import ClarificationError, LoanWorkflowRunner
+from backend.app.workflows.persistence import (
+    ConcurrencyConflictError,
+    IdempotencyConflictError,
+    RequestNotFoundError,
+)
+from backend.app.workflows.state import StateStatus
 
 router = APIRouter(prefix="/api/v1", tags=["loan-servicing"])
 
-# In-memory request store (temporary – will be replaced by persistent storage in later phase)
-# This demonstrates the data flow; production will use database / workflow persistence
-_request_store: Dict[str, dict] = {}
-
-# ── Phase 1 Endpoints ────────────────────────────────────────────────
-
-@router.post("/requests", response_model=LoanResponse, status_code=201, 
-             description="Submit a new loan servicing request")
-async def submit_request(request: LoanRequest) -> LoanResponse:
-    """Submit a new loan servicing request.
-    
-    Design notes:
-    - Accepts request with customer_id and request_type (one of 5 official types)
-    - Assigns a request_id and initial status
-    - Returns request_id for subsequent status polling
-    - Authentication/authorization handled separately (RBAC in Phase 4)
-    - Status store is in-memory temporary; will be replaced by persistent storage
-    """
-    request_id = str(uuid.uuid4())
-    now = datetime.datetime.now(datetime.timezone.utc)
-    
-    # Create initial state using the WorkflowState schema
-    state_kwargs = {
-        "request_id": request_id,
-        "customer_id": request.customer_id,
-        "request_type": request.request_type,
-        "status": StateStatus.SUBMITTED,
-        "created_at": now,
-    }
-    if request.context is not None:
-        state_kwargs["context"] = request.context
-    state = create_state(**state_kwargs)
-    
-    # Serialize and store temporarily
-    state_dict = serialize_state(state)
-    _request_store[request_id] = {
-        "state": state_dict,
-        "created_at": now,
-        "authenticated": False,  # auth checked separately
-    }
-    
-    return LoanResponse(
-        request_id=request_id,
-        status=StateStatus.SUBMITTED,
-        current_step="submitted",
-        created_at=now,
-        error=None,
-    )
+_STEP_MAP = {
+    StateStatus.SUBMITTED.value: "submitted",
+    StateStatus.UNDER_INVESTIGATION.value: "under_investigation",
+    StateStatus.AWAITING_INFO.value: "awaiting_info",
+    StateStatus.AWAITING_APPROVAL.value: "awaiting_approval",
+    StateStatus.APPROVED.value: "approved",
+    StateStatus.REJECTED.value: "rejected",
+    StateStatus.RESOLVED.value: "resolved",
+}
 
 
-@router.get("/requests/{request_id}", response_model=LoanResponse,
-            description="Get request status and current state")
-async def get_request(request_id: str) -> LoanResponse:
-    """Get request status and current state.
-    
-    Design notes:
-    - Customer can see their own requests
-    - Employee/RM can see all requests (authz handled separately)
-    - Returns the full state including all investigation findings
-    - Status store is temporary in-memory; will be replaced by persistent storage
-    """
-    if request_id not in _request_store:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Request {request_id} not found"
-        )
-    
-    stored = _request_store[request_id]
-    state_dict = stored["state"]
-    
-    # Deserialize state for response
-    state = deserialize_state(state_dict)
-    
-    # Determine current step based on status
-    current_status = state["status"]
-    step_map = {
-        StateStatus.SUBMITTED: "submitted",
-        StateStatus.UNDER_INVESTIGATION: "under_investigation",
-        StateStatus.AWAITING_INFO: "awaiting_info",
-        StateStatus.AWAITING_APPROVAL: "awaiting_approval",
-        StateStatus.APPROVED: "approved",
-        StateStatus.REJECTED: "rejected",
-        StateStatus.RESOLVED: "resolved",
-    }
-    
-    current_step = step_map.get(current_status, "submitted")
-    created_at = (
-        datetime.datetime.fromtimestamp(stored["created_at"], tz=datetime.timezone.utc)
-        if isinstance(stored["created_at"], float)
-        else stored["created_at"]
-    )
+def get_workflow_runner(request: Request) -> LoanWorkflowRunner:
+    """Resolve the persistent LoanWorkflowRunner from FastAPI app state."""
+    runner = getattr(request.app.state, "workflow_runner", None)
+    if runner is None:
+        runner = LoanWorkflowRunner()
+        request.app.state.workflow_runner = runner
+    return runner
+
+
+def _raise_http_for_error(exc: Exception) -> None:
+    if isinstance(exc, RequestNotFoundError):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    if isinstance(exc, AuthorizationActionError):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    if isinstance(exc, (ReviewPrerequisiteError, ConcurrencyConflictError, IdempotencyConflictError)):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if isinstance(exc, (InvalidApprovalActionError, ClarificationError, ValueError)):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+
+
+def _parse_iso_dt(value: Any) -> Optional[datetime.datetime]:
+    if isinstance(value, datetime.datetime):
+        return value
+    if isinstance(value, str) and value:
+        return datetime.datetime.fromisoformat(value)
+    return None
+
+
+def _record_to_loan_response(record: Dict[str, Any]) -> LoanResponse:
+    state = record["state"]
+    current_status = record["status"]
     status_history = state.get("status_history") or []
     audit_summary = f"{len(status_history)} status transition(s)" if status_history else None
-    
     return LoanResponse(
-        request_id=request_id,
+        request_id=record["request_id"],
         status=current_status,
-        current_step=current_step,
-        created_at=created_at,
-        error=None,
+        current_step=_STEP_MAP.get(current_status, current_status),
+        created_at=_parse_iso_dt(record["created_at"]) or datetime.datetime.now(datetime.timezone.utc),
+        error=state.get("last_error"),
         recommendation=state.get("recommendation") or None,
         explanation=state.get("explanation") or None,
-        current_step_detail=f"Request type: {state.get('request_type', 'unknown')}",
+        current_step_detail=f"Request type: {record['request_type']} | review_stage: {record['review_stage']}",
         audit_summary=audit_summary,
+        customer_id=record["customer_id"],
+        loan_id=record.get("loan_id"),
+        request_type=record["request_type"],
+        review_stage=record["review_stage"],
+        lsa_review_completed=record["lsa_review_completed"],
+        escalation_required=record["escalation_required"],
+        eligibility_status=state.get("eligibility_status"),
+        policy_findings=state.get("policy_findings") or [],
+        calculation_results=state.get("calculation_results") or {},
+        document_checklist=state.get("document_status") or {},
+        missing_information=state.get("missing_information") or [],
+        clarification_prompt=state.get("clarification_prompt"),
+        decision=state.get("decision"),
+        feedback=state.get("feedback"),
+        version=record["version"],
+        updated_at=_parse_iso_dt(record["updated_at"]),
     )
 
 
-@router.get("/health", status_code=200, description="Health check endpoint")
-async def health_check() -> dict:
-    """Simple health check endpoint."""
+@router.post(
+    "/requests",
+    response_model=LoanResponse,
+    status_code=201,
+    description="Submit a new loan servicing request and start the LangGraph investigation workflow",
+)
+async def submit_request(
+    request: LoanRequest,
+    runner: LoanWorkflowRunner = Depends(get_workflow_runner),
+    user: AuthenticatedUser = Depends(get_current_user),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+) -> LoanResponse:
+    enforce_customer_ownership(user, request.customer_id)
+    try:
+        record, _ = runner.start_request(
+            customer_id=request.customer_id,
+            request_type=request.request_type,
+            context=request.context,
+            idempotency_key=idempotency_key,
+            actor_id=user.actor_id,
+            actor_role=user.role,
+        )
+        return _record_to_loan_response(record)
+    except Exception as exc:
+        _raise_http_for_error(exc)
+
+
+@router.get(
+    "/requests",
+    response_model=List[LoanResponse],
+    description="List loan servicing requests (customers see only their own)",
+)
+async def list_requests(
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    customer_id: Optional[str] = Query(default=None),
+    review_stage: Optional[str] = Query(default=None),
+    request_type: Optional[str] = Query(default=None),
+    runner: LoanWorkflowRunner = Depends(get_workflow_runner),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> List[LoanResponse]:
+    effective_customer = customer_id
+    if user.role == "customer":
+        if customer_id is not None and customer_id != user.customer_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Customers can only list their own requests",
+            )
+        effective_customer = user.customer_id
+
+    records = runner.store.list_requests(
+        customer_id=effective_customer,
+        status=status_filter,
+        review_stage=review_stage,
+        request_type=request_type,
+    )
+    return [_record_to_loan_response(r) for r in records]
+
+
+@router.get(
+    "/requests/{request_id}",
+    response_model=LoanResponse,
+    description="Get request status, investigation findings, and current state",
+)
+async def get_request(
+    request_id: str,
+    runner: LoanWorkflowRunner = Depends(get_workflow_runner),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> LoanResponse:
+    try:
+        record = runner.store.get_request(request_id)
+    except Exception as exc:
+        _raise_http_for_error(exc)
+    enforce_customer_ownership(user, record["customer_id"])
+    return _record_to_loan_response(record)
+
+
+@router.post(
+    "/requests/{request_id}/clarify",
+    response_model=LoanResponse,
+    description="Submit customer clarification and resume the workflow",
+)
+async def submit_clarification_route(
+    request_id: str,
+    body: ClarificationSubmitRequest,
+    runner: LoanWorkflowRunner = Depends(get_workflow_runner),
+    user: AuthenticatedUser = Depends(require_roles("customer")),
+) -> LoanResponse:
+    try:
+        existing = runner.store.get_request(request_id)
+        enforce_customer_ownership(user, existing["customer_id"])
+        updated = runner.submit_clarification(
+            request_id=request_id,
+            customer_id=user.customer_id or user.actor_id,
+            response_payload=body.response,
+            expected_version=body.expected_version,
+        )
+        return _record_to_loan_response(updated)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _raise_http_for_error(exc)
+
+
+@router.get(
+    "/requests/{request_id}/notifications",
+    response_model=List[NotificationResponse],
+    description="Retrieve customer notifications for a request",
+)
+async def get_notifications_route(
+    request_id: str,
+    runner: LoanWorkflowRunner = Depends(get_workflow_runner),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> List[NotificationResponse]:
+    try:
+        record = runner.store.get_request(request_id)
+    except Exception as exc:
+        _raise_http_for_error(exc)
+    enforce_customer_ownership(user, record["customer_id"])
+    notifs = runner.store.get_notifications(request_id)
+    return [NotificationResponse(**n) for n in notifs]
+
+
+@router.get(
+    "/employee/queue",
+    response_model=List[LoanResponse],
+    description="Retrieve pending employee review queue",
+)
+async def employee_queue_route(
+    include_awaiting_info: bool = Query(default=True),
+    runner: LoanWorkflowRunner = Depends(get_workflow_runner),
+    user: AuthenticatedUser = Depends(require_roles("loan_servicing_agent", "relationship_manager")),
+) -> List[LoanResponse]:
+    records = get_employee_queue(runner.store, include_awaiting_info=include_awaiting_info)
+    return [_record_to_loan_response(r) for r in records]
+
+
+@router.post(
+    "/requests/{request_id}/review",
+    response_model=LoanResponse,
+    description="Record mandatory Loan Servicing Agent review before RM decision",
+)
+async def lsa_review_route(
+    request_id: str,
+    body: LSAReviewRequest,
+    runner: LoanWorkflowRunner = Depends(get_workflow_runner),
+    user: AuthenticatedUser = Depends(require_roles("loan_servicing_agent")),
+) -> LoanResponse:
+    try:
+        updated = runner.submit_lsa_review(
+            request_id=request_id,
+            reviewer_id=user.actor_id,
+            reviewer_role=user.role,
+            action=body.action,
+            notes=body.notes,
+            clarification_prompt=body.clarification_prompt,
+            missing_fields=body.missing_fields,
+            expected_version=body.expected_version,
+        )
+        return _record_to_loan_response(updated)
+    except Exception as exc:
+        _raise_http_for_error(exc)
+
+
+@router.post(
+    "/requests/{request_id}/decision",
+    response_model=LoanResponse,
+    description="Record Relationship Manager final approval or rejection after mandatory LSA review",
+)
+async def rm_decision_route(
+    request_id: str,
+    body: RMDecisionRequest,
+    runner: LoanWorkflowRunner = Depends(get_workflow_runner),
+    user: AuthenticatedUser = Depends(require_roles("relationship_manager")),
+) -> LoanResponse:
+    try:
+        updated = runner.submit_rm_decision(
+            request_id=request_id,
+            manager_id=user.actor_id,
+            manager_role=user.role,
+            decision=body.decision,
+            feedback=body.feedback,
+            clarification_prompt=body.clarification_prompt,
+            missing_fields=body.missing_fields,
+            expected_version=body.expected_version,
+        )
+        return _record_to_loan_response(updated)
+    except Exception as exc:
+        _raise_http_for_error(exc)
+
+
+@router.get(
+    "/requests/{request_id}/audit",
+    response_model=List[AuditEventResponse],
+    description="Retrieve immutable append-only audit history for a request",
+)
+async def audit_history_route(
+    request_id: str,
+    runner: LoanWorkflowRunner = Depends(get_workflow_runner),
+    user: AuthenticatedUser = Depends(require_roles("loan_servicing_agent", "relationship_manager")),
+) -> List[AuditEventResponse]:
+    try:
+        runner.store.get_request(request_id)
+    except Exception as exc:
+        _raise_http_for_error(exc)
+    events = runner.store.get_audit_events(request_id)
+    return [AuditEventResponse(**ev) for ev in events]
+
+
+@router.get("/health", status_code=200, description="Health and readiness check endpoint")
+async def health_check(request: Request) -> dict:
+    """Report service, workflow SQLite persistence, and policy RAG readiness."""
+    runner = get_workflow_runner(request)
+    try:
+        rag_stats = vector_store.get_chunk_stats()
+        rag_ok = rag_stats.get("total_chunks", 0) > 0
+    except Exception as exc:
+        rag_stats = {"error": str(exc)}
+        rag_ok = False
+
     return {
         "status": "ok",
         "service": "Autonomous Loan Servicing System Backend",
-        "version": "Phase 1 – Foundation",
+        "version": "Group 4 – Workflow & HITL",
+        "workflow_db": str(runner.db_path),
+        "rag_ready": rag_ok,
+        "rag_chunks": rag_stats.get("total_chunks", 0),
     }
