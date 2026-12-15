@@ -596,9 +596,9 @@ export function InvestigationDetailPage({ session, requestId, onBack, onActionCo
               </thead>
               <tbody>
                 {audit.map((ev) => (
-                  <tr key={ev.id}>
-                    <td className="tabular-nums">{ev.id}</td>
-                    <td>{formatDateTime(ev.created_at)}</td>
+                  <tr key={ev.event_id || ev.sequence_no}>
+                    <td className="tabular-nums">{ev.sequence_no}</td>
+                    <td>{formatDateTime(ev.timestamp)}</td>
                     <td>
                       <code>{ev.event_type}</code>
                     </td>

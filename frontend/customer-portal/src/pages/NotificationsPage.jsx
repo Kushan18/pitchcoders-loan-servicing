@@ -20,7 +20,7 @@ export function NotificationsPage({ overview, onOpenRequest }) {
         <div className="stack-md">
           {notifications.map((n) => (
             <div
-              key={n.id}
+              key={n.notification_id}
               style={{
                 border: "1px solid var(--slate-200)",
                 borderRadius: 10,
@@ -38,7 +38,7 @@ export function NotificationsPage({ overview, onOpenRequest }) {
                 </div>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <StatusBadge status={n.status} />
+                <StatusBadge status={n.status_at_notification} />
                 <button
                   type="button"
                   className="btn btn-secondary"

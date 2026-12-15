@@ -292,7 +292,7 @@ export function RequestDetailPage({ session, requestId, onBack, onUpdated }) {
           <div className="stack-md">
             {notifications.map((n) => (
               <div
-                key={n.id}
+                key={n.notification_id}
                 style={{
                   border: "1px solid var(--slate-200)",
                   borderRadius: 8,
@@ -306,7 +306,7 @@ export function RequestDetailPage({ session, requestId, onBack, onUpdated }) {
                   <div style={{ fontWeight: 600, fontSize: 13 }}>{n.message}</div>
                   <div style={{ fontSize: 12, color: "var(--slate-500)" }}>{formatDateTime(n.created_at)}</div>
                 </div>
-                <StatusBadge status={n.status} />
+                <StatusBadge status={n.status_at_notification} />
               </div>
             ))}
           </div>
