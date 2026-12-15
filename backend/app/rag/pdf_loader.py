@@ -20,12 +20,14 @@ class PDFLoadResult:
         text: str = "",
         pages: int = 0,
         errors: Optional[List[str]] = None,
+        page_texts: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         self.filename = filename
         self.success = success
         self.text = text
         self.pages = pages
         self.errors = errors or []
+        self.page_texts = page_texts or []
 
     def __repr__(self) -> str:
         status = "OK" if self.success else "FAIL"
@@ -63,19 +65,24 @@ def load_policy_pdf(pdf_path: Path) -> PDFLoadResult:
         reader = pypdf.PdfReader(str(pdf_path))
         num_pages = len(reader.pages)
         extracted_text_parts: List[str] = []
+        page_texts: List[Dict[str, Any]] = []
+        page_errors: List[str] = []
 
         for i, page in enumerate(reader.pages, start=1):
             try:
                 text = page.extract_text()
                 if text and text.strip():
+                    cleaned = text.strip()
                     extracted_text_parts.append(
-                        f"[Page {i}]\n{text.strip()}"
+                        f"[Page {i}]\n{cleaned}"
                     )
+                    page_texts.append({"page": i, "text": cleaned})
                 else:
-                    # Empty page – record it but don't crash
-                    pass
+                    page_errors.append(f"Empty text on page {i}")
             except Exception as exc:
                 # Per-review: do not let one bad page kill the whole PDF
+                err_msg = f"Page {i} extraction error: {exc}"
+                page_errors.append(err_msg)
                 extracted_text_parts.append(
                     f"[Page {i}] EXTRACTION ERROR: {exc}"
                 )
@@ -87,6 +94,8 @@ def load_policy_pdf(pdf_path: Path) -> PDFLoadResult:
             success=True,
             text=full_text,
             pages=num_pages,
+            errors=page_errors or None,
+            page_texts=page_texts,
         )
 
     except Exception as exc:
