@@ -214,6 +214,35 @@ class FinalMember1VerificationTests(unittest.TestCase):
         self.assertIn("gateway_unavailable", rec_down["state"]["explainability"]["ai_summary_status"])
         self.assertIsNone(rec_down["state"]["explainability"]["ai_narrative_summary"])
 
+    def test_pdf_text_normalization_and_clean_rag_citations(self) -> None:
+        from backend.app.rag import pdf_loader, vector_store
+
+        sample = (
+            "FICTIONAL \xe2\x80\x93 policy: Loan â\x89¥ 12 mo; DTI â‰⁄ 50%; "
+            "threshold â\x89¤ 20 (fictional â€“ assumption)."
+        )
+        cleaned = pdf_loader.normalize_pdf_text(sample)
+        self.assertIn("–", cleaned)
+        self.assertIn("≥ 12 mo", cleaned)
+        self.assertIn("≤ 50%", cleaned)
+        self.assertIn("≤ 20", cleaned)
+        self.assertNotIn("â", cleaned)
+
+        loaded = pdf_loader.load_all_policies(Path("backend/data/policies"))
+        self.assertEqual(len(loaded), 5)
+        for fname, result in loaded.items():
+            self.assertTrue(result.success, fname)
+            self.assertNotIn("â€", result.text)
+            self.assertNotIn("â‰", result.text)
+
+        search_res = vector_store.search_policies("Loan modification DTI ratio 50%", n_results=3)
+        self.assertFalse(search_res["no_evidence"])
+        joined = "\n".join(r["text"] for r in search_res["results"])
+        self.assertIn("≥ 12 months", joined)
+        self.assertIn("≤ 50%", joined)
+        self.assertNotIn("â‰", joined)
+        self.assertNotIn("â€", joined)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

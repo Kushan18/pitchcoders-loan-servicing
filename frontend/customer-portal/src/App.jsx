@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { TokenLoginView } from "./components/TokenLoginView";
 import { useCustomerData } from "./hooks/useCustomerData";
@@ -28,12 +28,36 @@ function CustomerPortalShell() {
   const [selectedRequestType, setSelectedRequestType] = useState("loan_modification");
   const [selectedRequestId, setSelectedRequestId] = useState("");
 
-  const handleUnauthorized = (msg) => {
-    setAuthBanner(msg || "Your session token is invalid or expired. Please sign in again.");
-    logout();
-  };
+  const resetPortalNavigation = useCallback(() => {
+    setActivePage("overview");
+    setSelectedRequestId("");
+    setSelectedRequestType("loan_modification");
+  }, []);
 
-  const { overview, loading, error, refresh } = useCustomerData(session, handleUnauthorized);
+  const handleUnauthorized = useCallback(
+    (msg) => {
+      resetPortalNavigation();
+      setAuthBanner(msg || "Your session token is invalid or expired. Please sign in again.");
+      logout();
+    },
+    [logout, resetPortalNavigation]
+  );
+
+  const { overview, loading, error, refresh, clearCustomerData } = useCustomerData(
+    session,
+    handleUnauthorized
+  );
+
+  const handleLogout = useCallback(() => {
+    clearCustomerData();
+    resetPortalNavigation();
+    setAuthBanner("");
+    logout();
+  }, [clearCustomerData, logout, resetPortalNavigation]);
+
+  useEffect(() => {
+    resetPortalNavigation();
+  }, [session?.customerId, resetPortalNavigation]);
 
   if (!session) {
     return (
@@ -41,6 +65,7 @@ function CustomerPortalShell() {
         initialError={authBanner}
         onLogin={(tok) => {
           setAuthBanner("");
+          resetPortalNavigation();
           loginWithToken(tok);
         }}
       />
@@ -61,6 +86,7 @@ function CustomerPortalShell() {
 
   return (
     <PortalLayout
+      key={session.customerId}
       activePage={activePage === "request-detail" ? "requests" : activePage}
       onNavigate={setActivePage}
       customer={overview?.customer}
@@ -69,7 +95,7 @@ function CustomerPortalShell() {
       requestCount={(overview?.requests || []).length}
       onRefresh={refresh}
       loading={loading}
-      onLogout={logout}
+      onLogout={handleLogout}
       title={title}
       subtitle={subtitle}
     >

@@ -9,9 +9,27 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiRequest(path, { method = "GET", token = "", body = null, headers = {} } = {}) {
+export async function apiRequest(
+  path,
+  { method = "GET", token = "", body = null, headers = {}, signal = null } = {}
+) {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 20000);
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 20000);
+
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timeoutId);
+      const abortErr = new Error("Request aborted");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
+    signal.addEventListener("abort", onExternalAbort, { once: true });
+  }
 
   const reqHeaders = {
     Accept: "application/json",
@@ -34,8 +52,12 @@ export async function apiRequest(path, { method = "GET", token = "", body = null
     });
   } catch (err) {
     clearTimeout(timeoutId);
+    if (signal) signal.removeEventListener("abort", onExternalAbort);
     if (err.name === "AbortError") {
-      throw new ApiError("Request timed out while contacting the loan servicing backend.", 504, null);
+      if (timedOut) {
+        throw new ApiError("Request timed out while contacting the loan servicing backend.", 504, null);
+      }
+      throw err;
     }
     throw new ApiError(
       `Cannot connect to backend at ${API_BASE_URL}. Confirm FastAPI is running.`,
@@ -44,6 +66,7 @@ export async function apiRequest(path, { method = "GET", token = "", body = null
     );
   } finally {
     clearTimeout(timeoutId);
+    if (signal) signal.removeEventListener("abort", onExternalAbort);
   }
 
   let data = null;
@@ -70,13 +93,13 @@ export async function apiRequest(path, { method = "GET", token = "", body = null
 }
 
 export const customerApi = {
-  getOverview: (token, customerId) =>
-    apiRequest(`/api/v1/customers/${encodeURIComponent(customerId)}/overview`, { token }),
-  listRequests: (token) => apiRequest("/api/v1/requests", { token }),
-  getRequestDetail: (token, requestId) =>
-    apiRequest(`/api/v1/requests/${encodeURIComponent(requestId)}`, { token }),
-  getNotifications: (token, requestId) =>
-    apiRequest(`/api/v1/requests/${encodeURIComponent(requestId)}/notifications`, { token }),
+  getOverview: (token, customerId, signal = null) =>
+    apiRequest(`/api/v1/customers/${encodeURIComponent(customerId)}/overview`, { token, signal }),
+  listRequests: (token, signal = null) => apiRequest("/api/v1/requests", { token, signal }),
+  getRequestDetail: (token, requestId, signal = null) =>
+    apiRequest(`/api/v1/requests/${encodeURIComponent(requestId)}`, { token, signal }),
+  getNotifications: (token, requestId, signal = null) =>
+    apiRequest(`/api/v1/requests/${encodeURIComponent(requestId)}/notifications`, { token, signal }),
   submitRequest: (token, payload, idempotencyKey) =>
     apiRequest("/api/v1/requests", {
       method: "POST",

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { RequestTimeline } from "../components/RequestTimeline";
 import { StatusBadge } from "../components/StatusBadge";
 import { customerApi } from "../services/apiClient";
@@ -15,27 +15,55 @@ export function RequestDetailPage({ session, requestId, onBack, onUpdated }) {
   const [clarSubmitting, setClarSubmitting] = useState(false);
   const [clarMessage, setClarMessage] = useState("");
 
+  const activeAbortRef = useRef(null);
+  const detailSeqRef = useRef(0);
+
   const loadDetail = useCallback(async () => {
     if (!requestId || !session?.token) return;
+    if (activeAbortRef.current) {
+      activeAbortRef.current.abort();
+      activeAbortRef.current = null;
+    }
+    const seq = ++detailSeqRef.current;
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+
     setLoading(true);
     setError("");
     try {
       const [reqData, notifData] = await Promise.all([
-        customerApi.getRequestDetail(session.token, requestId),
-        customerApi.getNotifications(session.token, requestId),
+        customerApi.getRequestDetail(session.token, requestId, controller.signal),
+        customerApi.getNotifications(session.token, requestId, controller.signal),
       ]);
+      if (seq !== detailSeqRef.current) return;
       setDetail(reqData);
       setNotifications(Array.isArray(notifData) ? notifData : []);
       setClarLoanId(reqData.loan_id || "");
     } catch (err) {
+      if (err.name === "AbortError" || seq !== detailSeqRef.current) return;
       setError(err.message || "Unable to load request details.");
     } finally {
-      setLoading(false);
+      if (seq === detailSeqRef.current) {
+        setLoading(false);
+        if (activeAbortRef.current === controller) {
+          activeAbortRef.current = null;
+        }
+      }
     }
   }, [requestId, session?.token]);
 
   useEffect(() => {
+    setDetail(null);
+    setNotifications([]);
+    setError("");
+    setClarMessage("");
     loadDetail();
+    return () => {
+      if (activeAbortRef.current) {
+        activeAbortRef.current.abort();
+        activeAbortRef.current = null;
+      }
+    };
   }, [loadDetail]);
 
   const handleClarificationSubmit = async (e) => {
@@ -66,7 +94,8 @@ export function RequestDetailPage({ session, requestId, onBack, onUpdated }) {
       setDetail(updated);
       setClarNote("");
       setClarMessage("Clarification submitted and workflow resumed cleanly.");
-      await loadDetail();
+      const notifData = await customerApi.getNotifications(session.token, requestId);
+      setNotifications(Array.isArray(notifData) ? notifData : []);
       if (typeof onUpdated === "function") await onUpdated();
     } catch (err) {
       setError(err.message || "Failed to submit clarification.");

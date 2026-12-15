@@ -14,6 +14,7 @@ from backend.app.rag.pdf_loader import (
     DEFAULT_CHUNK_SIZE,
     chunk_text,
     load_all_policies,
+    normalize_pdf_text,
 )
 
 
@@ -193,7 +194,7 @@ def search_policies(
         filename = metadata.get("filename", "unknown") if isinstance(metadata, dict) else "unknown"
 
         formatted_results.append({
-            "text": doc_text if doc_text else "",
+            "text": normalize_pdf_text(doc_text) if doc_text else "",
             "filename": filename,
             "page": page,
             "distance": float(distance),

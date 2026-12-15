@@ -7,8 +7,40 @@ import pypdf
 
 
 # ---------------------------------------------------------------------------
-# PDF Loader – extracts text from policy PDF documents
+# PDF Loader – extracts and normalizes text from policy PDF documents
 # ---------------------------------------------------------------------------
+
+_PDF_MOJIBAKE_REPLACEMENTS = (
+    ("â\x80\x93", "–"),
+    ("â€“", "–"),
+    ("â\x80\x94", "—"),
+    ("â€”", "—"),
+    ("â\x89\xa5", "≥"),
+    ("â‰¥", "≥"),
+    ("â\x89\xa4", "≤"),
+    ("â\x89\u2044", "≤"),
+    ("â‰¤", "≤"),
+    ("â‰⁄", "≤"),
+    ("â\x80\x98", "‘"),
+    ("â€˜", "‘"),
+    ("â\x80\x99", "’"),
+    ("â€™", "’"),
+    ("â\x80\x9c", "“"),
+    ("â€œ", "“"),
+    ("â\x80\x9d", "”"),
+    ("â€\x9d", "”"),
+)
+
+
+def normalize_pdf_text(text: str) -> str:
+    """Repair common UTF-8-as-WinAnsi mojibake in extracted PDF text without altering meaning."""
+    if not isinstance(text, str) or not text:
+        return ""
+    cleaned = text
+    for bad, good in _PDF_MOJIBAKE_REPLACEMENTS:
+        if bad in cleaned:
+            cleaned = cleaned.replace(bad, good)
+    return cleaned
 
 class PDFLoadResult:
     """Result of loading a single PDF policy document."""
@@ -72,7 +104,7 @@ def load_policy_pdf(pdf_path: Path) -> PDFLoadResult:
             try:
                 text = page.extract_text()
                 if text and text.strip():
-                    cleaned = text.strip()
+                    cleaned = normalize_pdf_text(text.strip())
                     extracted_text_parts.append(
                         f"[Page {i}]\n{cleaned}"
                     )

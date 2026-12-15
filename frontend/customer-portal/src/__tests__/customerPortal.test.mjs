@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parseBearerToken, isTokenExpired } from "../utils/tokenAuth.js";
 import { OFFICIAL_REQUEST_TYPES, formatINR, getStatusVariant } from "../utils/formatters.js";
+import { apiRequest } from "../services/apiClient.js";
 
 function b64UrlJson(obj) {
   return Buffer.from(JSON.stringify(obj))
@@ -96,4 +97,13 @@ test("official request types and formatters cover all five workflows", () => {
   assert.equal(getStatusVariant("approved"), "success");
   assert.equal(getStatusVariant("rejected"), "danger");
   assert.equal(getStatusVariant("awaiting_info"), "warning");
+});
+
+test("apiRequest propagates AbortError when aborted by caller rather than misreporting timeout", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    () => apiRequest("/api/v1/health", { signal: controller.signal }),
+    (err) => err.name === "AbortError" && !/timed out/i.test(err.message)
+  );
 });
