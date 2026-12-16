@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { EmployeeLoginView } from "./components/EmployeeLoginView";
 import { useEmployeeQueue } from "./hooks/useEmployeeQueue";
@@ -12,15 +12,35 @@ function EmployeeWorkbenchShell() {
   const [activePage, setActivePage] = useState("queue");
   const [selectedRequestId, setSelectedRequestId] = useState("");
 
-  const handleUnauthorized = (msg) => {
-    setAuthBanner(msg || "Your employee token is invalid or expired. Please sign in again.");
-    logout();
-  };
+  const resetNavigation = useCallback(() => {
+    setActivePage("queue");
+    setSelectedRequestId("");
+  }, []);
 
-  const { queue, allRequests, health, loading, error, refresh } = useEmployeeQueue(
+  const handleUnauthorized = useCallback(
+    (msg) => {
+      resetNavigation();
+      setAuthBanner(msg || "Your employee token is invalid or expired. Please sign in again.");
+      logout();
+    },
+    [logout, resetNavigation]
+  );
+
+  const { queue, allRequests, health, loading, error, refresh, clearQueueData } = useEmployeeQueue(
     session,
     handleUnauthorized
   );
+
+  const handleLogout = useCallback(() => {
+    clearQueueData();
+    resetNavigation();
+    setAuthBanner("");
+    logout();
+  }, [clearQueueData, logout, resetNavigation]);
+
+  useEffect(() => {
+    resetNavigation();
+  }, [session?.actorId, session?.role, resetNavigation]);
 
   if (!session) {
     return (
@@ -28,6 +48,7 @@ function EmployeeWorkbenchShell() {
         initialError={authBanner}
         onLogin={(tok) => {
           setAuthBanner("");
+          resetNavigation();
           loginWithToken(tok);
         }}
       />
@@ -52,15 +73,16 @@ function EmployeeWorkbenchShell() {
 
   return (
     <DashboardLayout
+      key={`${session.role}:${session.actorId}`}
       activePage={activePage === "detail" ? "queue" : activePage}
       onNavigate={setActivePage}
       session={session}
       queueCount={queue.length}
       totalCount={allRequests.length}
       health={health}
-      onRefresh={refresh}
+      onRefresh={() => refresh()}
       loading={loading}
-      onLogout={logout}
+      onLogout={handleLogout}
       title={title}
       subtitle={subtitle}
     >

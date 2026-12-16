@@ -9,9 +9,27 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiRequest(path, { method = "GET", token = "", body = null } = {}) {
+export async function apiRequest(
+  path,
+  { method = "GET", token = "", body = null, signal = null, timeoutMs = 20000 } = {}
+) {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 20000);
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timeoutId);
+      const abortErr = new Error("Request aborted");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
+    signal.addEventListener("abort", onExternalAbort, { once: true });
+  }
 
   const headers = { Accept: "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -27,12 +45,17 @@ export async function apiRequest(path, { method = "GET", token = "", body = null
     });
   } catch (err) {
     clearTimeout(timeoutId);
+    if (signal) signal.removeEventListener("abort", onExternalAbort);
     if (err.name === "AbortError") {
-      throw new ApiError("Request timed out while contacting the backend.", 504, null);
+      if (timedOut) {
+        throw new ApiError("Request timed out while contacting the backend.", 504, null);
+      }
+      throw err;
     }
     throw new ApiError(`Cannot connect to backend at ${API_BASE_URL}. Confirm FastAPI is running.`, 0, null);
   } finally {
     clearTimeout(timeoutId);
+    if (signal) signal.removeEventListener("abort", onExternalAbort);
   }
 
   let data = null;
@@ -59,15 +82,15 @@ export async function apiRequest(path, { method = "GET", token = "", body = null
 }
 
 export const employeeApi = {
-  getQueue: (token, includeAwaitingInfo = true) =>
-    apiRequest(`/api/v1/employee/queue?include_awaiting_info=${includeAwaitingInfo}`, { token }),
-  listAllRequests: (token) => apiRequest("/api/v1/requests", { token }),
-  getRequestDetail: (token, requestId) =>
-    apiRequest(`/api/v1/requests/${encodeURIComponent(requestId)}`, { token }),
-  getAuditHistory: (token, requestId) =>
-    apiRequest(`/api/v1/requests/${encodeURIComponent(requestId)}/audit`, { token }),
-  getCustomerOverview: (token, customerId) =>
-    apiRequest(`/api/v1/customers/${encodeURIComponent(customerId)}/overview`, { token }),
+  getQueue: (token, includeAwaitingInfo = true, signal = null) =>
+    apiRequest(`/api/v1/employee/queue?include_awaiting_info=${includeAwaitingInfo}`, { token, signal }),
+  listAllRequests: (token, signal = null) => apiRequest("/api/v1/requests", { token, signal }),
+  getRequestDetail: (token, requestId, signal = null) =>
+    apiRequest(`/api/v1/requests/${encodeURIComponent(requestId)}`, { token, signal }),
+  getAuditHistory: (token, requestId, signal = null) =>
+    apiRequest(`/api/v1/requests/${encodeURIComponent(requestId)}/audit`, { token, signal }),
+  getCustomerOverview: (token, customerId, signal = null) =>
+    apiRequest(`/api/v1/customers/${encodeURIComponent(customerId)}/overview`, { token, signal }),
   submitLsaReview: (token, requestId, payload) =>
     apiRequest(`/api/v1/requests/${encodeURIComponent(requestId)}/review`, {
       method: "POST",
@@ -80,5 +103,5 @@ export const employeeApi = {
       token,
       body: payload,
     }),
-  getHealth: () => apiRequest("/api/v1/health"),
+  getHealth: (signal = null) => apiRequest("/api/v1/health", { signal }),
 };

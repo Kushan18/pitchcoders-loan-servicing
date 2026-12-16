@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { parseEmployeeToken, isTokenExpired } from "../utils/tokenAuth.js";
 import { REQUEST_TYPE_LABELS, formatINR, getStatusVariant } from "../utils/formatters.js";
+import { ApiError, apiRequest } from "../services/apiClient.js";
 
 function b64UrlJson(obj) {
   return Buffer.from(JSON.stringify(obj))
@@ -91,4 +94,50 @@ test("employee formatters cover all five servicing request types", () => {
   assert.equal(getStatusVariant("pending_rm_decision"), "info");
   assert.equal(getStatusVariant("approved"), "success");
   assert.equal(getStatusVariant("rejected"), "danger");
+});
+
+test("apiRequest distinguishes caller abort from genuine timeout and preserves HTTP errors", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    () => apiRequest("/api/v1/health", { signal: controller.signal }),
+    (err) => err.name === "AbortError" && !/timed out/i.test(err.message)
+  );
+
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (_url, { signal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => {
+          const abortErr = new Error("Aborted");
+          abortErr.name = "AbortError";
+          reject(abortErr);
+        });
+      });
+
+    await assert.rejects(
+      () => apiRequest("/api/v1/employee/queue", { timeoutMs: 15 }),
+      (err) => err instanceof ApiError && err.status === 504 && /timed out/i.test(err.message)
+    );
+
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ detail: "Workflow persistence store is temporarily unavailable" }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      });
+
+    await assert.rejects(
+      () => apiRequest("/api/v1/employee/queue"),
+      (err) => err instanceof ApiError && err.status === 503 && /temporarily unavailable/i.test(err.message)
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("useEmployeeQueue refresh callback stays independent of inline onUnauthorized callback", () => {
+  const hookPath = path.resolve(import.meta.dirname, "../hooks/useEmployeeQueue.js");
+  const hookSource = fs.readFileSync(hookPath, "utf8");
+  assert.match(hookSource, /onUnauthorizedRef/);
+  assert.doesNotMatch(hookSource, /useCallback\([\s\S]*?\[session\?\.token,\s*onUnauthorized\]/);
 });

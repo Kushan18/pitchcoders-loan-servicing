@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { StatusBadge } from "../components/StatusBadge";
 import { employeeApi } from "../services/apiClient";
 import {
@@ -27,26 +27,54 @@ export function InvestigationDetailPage({ session, requestId, onBack, onActionCo
   const [rmFeedback, setRmFeedback] = useState("");
   const [rmClarPrompt, setRmClarPrompt] = useState("");
 
+  const activeAbortRef = useRef(null);
+  const detailSeqRef = useRef(0);
+
   const loadData = useCallback(async () => {
     if (!session?.token || !requestId) return;
+    if (activeAbortRef.current) {
+      activeAbortRef.current.abort();
+      activeAbortRef.current = null;
+    }
+    const seq = ++detailSeqRef.current;
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+
     setLoading(true);
     setError("");
     try {
       const [reqData, auditData] = await Promise.all([
-        employeeApi.getRequestDetail(session.token, requestId),
-        employeeApi.getAuditHistory(session.token, requestId),
+        employeeApi.getRequestDetail(session.token, requestId, controller.signal),
+        employeeApi.getAuditHistory(session.token, requestId, controller.signal),
       ]);
+      if (seq !== detailSeqRef.current) return;
       setDetail(reqData);
       setAudit(Array.isArray(auditData) ? auditData : []);
     } catch (err) {
+      if (err.name === "AbortError" || seq !== detailSeqRef.current) return;
       setError(err.message || "Unable to load investigation details.");
     } finally {
-      setLoading(false);
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+      }
+      if (seq === detailSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [session?.token, requestId]);
 
   useEffect(() => {
+    setDetail(null);
+    setAudit([]);
+    setError("");
+    setActionMsg("");
     loadData();
+    return () => {
+      if (activeAbortRef.current) {
+        activeAbortRef.current.abort();
+        activeAbortRef.current = null;
+      }
+    };
   }, [loadData]);
 
   const handleLsaSubmit = async (e) => {
@@ -69,7 +97,8 @@ export function InvestigationDetailPage({ session, requestId, onBack, onActionCo
       setLsaNotes("");
       setLsaClarPrompt("");
       setActionMsg(`Loan Servicing Agent action '${lsaAction}' recorded.`);
-      await loadData();
+      const auditData = await employeeApi.getAuditHistory(session.token, requestId);
+      setAudit(Array.isArray(auditData) ? auditData : []);
       if (typeof onActionCompleted === "function") await onActionCompleted();
     } catch (err) {
       setError(err.message || "LSA review submission failed.");
@@ -102,7 +131,8 @@ export function InvestigationDetailPage({ session, requestId, onBack, onActionCo
       setRmFeedback("");
       setRmClarPrompt("");
       setActionMsg(`Relationship Manager decision '${rmDecision}' recorded cleanly.`);
-      await loadData();
+      const auditData = await employeeApi.getAuditHistory(session.token, requestId);
+      setAudit(Array.isArray(auditData) ? auditData : []);
       if (typeof onActionCompleted === "function") await onActionCompleted();
     } catch (err) {
       setError(err.message || "RM decision submission failed.");
