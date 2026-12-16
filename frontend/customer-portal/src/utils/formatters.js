@@ -101,3 +101,67 @@ export function formatStatusText(value) {
     .replace(/_/g, " ")
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
+
+const FINALIZED_STATUSES = new Set(["approved", "rejected", "resolved"]);
+
+export function isFinalizedStatus(status) {
+  return FINALIZED_STATUSES.has(status);
+}
+
+export function getCustomerCurrentStatusSummary(detail) {
+  if (!detail) {
+    return {
+      variant: "info",
+      label: "Pending Investigation",
+      message: "Pending automated investigation and employee review.",
+    };
+  }
+  const status = detail.status;
+  if (status === "approved") {
+    return {
+      variant: "success",
+      label: "Approved",
+      message: "RM approval recorded.",
+    };
+  }
+  if (status === "rejected") {
+    return {
+      variant: "danger",
+      label: "Rejected",
+      message: "RM rejection recorded.",
+    };
+  }
+  if (status === "resolved") {
+    return {
+      variant: "success",
+      label: "Resolved",
+      message: "Final servicing resolution recorded.",
+    };
+  }
+  if (status === "awaiting_info") {
+    return {
+      variant: "warning",
+      label: "Awaiting Clarification",
+      message: "Pending your clarification before employee review resumes.",
+    };
+  }
+  if (status === "awaiting_approval" && detail.lsa_review_completed) {
+    return {
+      variant: "info",
+      label: "Pending RM Decision",
+      message: "Loan Servicing Agent review completed. Pending Relationship Manager final decision.",
+    };
+  }
+  if (status === "awaiting_approval") {
+    return {
+      variant: "info",
+      label: "Pending Employee Review",
+      message: "Pending mandatory Loan Servicing Agent review and Relationship Manager final decision.",
+    };
+  }
+  return {
+    variant: "info",
+    label: formatStatusText(status || "Pending"),
+    message: "Pending automated investigation and employee review.",
+  };
+}

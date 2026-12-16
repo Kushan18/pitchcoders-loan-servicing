@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { parseBearerToken, isTokenExpired } from "../utils/tokenAuth.js";
-import { OFFICIAL_REQUEST_TYPES, formatINR, getStatusVariant } from "../utils/formatters.js";
+import { OFFICIAL_REQUEST_TYPES, formatINR, getCustomerCurrentStatusSummary, getStatusVariant, isFinalizedStatus } from "../utils/formatters.js";
 import { apiRequest } from "../services/apiClient.js";
 
 function b64UrlJson(obj) {
@@ -106,4 +108,41 @@ test("apiRequest propagates AbortError when aborted by caller rather than misrep
     () => apiRequest("/api/v1/health", { signal: controller.signal }),
     (err) => err.name === "AbortError" && !/timed out/i.test(err.message)
   );
+});
+
+test("customer final decision status summary and finalized check distinguish RM outcomes from pending states", () => {
+  assert.equal(isFinalizedStatus("approved"), true);
+  assert.equal(isFinalizedStatus("rejected"), true);
+  assert.equal(isFinalizedStatus("resolved"), true);
+  assert.equal(isFinalizedStatus("awaiting_approval"), false);
+  assert.equal(isFinalizedStatus("awaiting_info"), false);
+
+  const approved = getCustomerCurrentStatusSummary({ status: "approved", lsa_review_completed: true });
+  assert.equal(approved.variant, "success");
+  assert.equal(approved.message, "RM approval recorded.");
+
+  const rejected = getCustomerCurrentStatusSummary({ status: "rejected", lsa_review_completed: true });
+  assert.equal(rejected.variant, "danger");
+  assert.equal(rejected.message, "RM rejection recorded.");
+
+  const resolved = getCustomerCurrentStatusSummary({ status: "resolved", lsa_review_completed: true });
+  assert.equal(resolved.variant, "success");
+  assert.equal(resolved.message, "Final servicing resolution recorded.");
+
+  const overviewSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../pages/DashboardOverviewPage.jsx"),
+    "utf8"
+  );
+  assert.match(overviewSource, /resolvedCount/);
+  assert.match(overviewSource, /resolved/);
+
+  const pendingRm = getCustomerCurrentStatusSummary({ status: "awaiting_approval", lsa_review_completed: true });
+  assert.match(pendingRm.message, /Pending Relationship Manager final decision/i);
+
+  const pendingLsa = getCustomerCurrentStatusSummary({ status: "awaiting_approval", lsa_review_completed: false });
+  assert.match(pendingLsa.message, /Pending mandatory Loan Servicing Agent review/i);
+
+  const awaitingInfo = getCustomerCurrentStatusSummary({ status: "awaiting_info" });
+  assert.equal(awaitingInfo.variant, "warning");
+  assert.match(awaitingInfo.message, /Pending your clarification/i);
 });

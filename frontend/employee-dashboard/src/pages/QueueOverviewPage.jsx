@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { StatusBadge } from "../components/StatusBadge";
-import { REQUEST_TYPE_LABELS, formatDateTime, formatRequestType } from "../utils/formatters";
+import { REQUEST_TYPE_LABELS, formatDateTime, formatRequestType, isFinalizedStatus } from "../utils/formatters";
 
 export function QueueOverviewPage({ requests, allRequests, mode, session, onOpenRequest }) {
   const [search, setSearch] = useState("");
@@ -8,12 +8,16 @@ export function QueueOverviewPage({ requests, allRequests, mode, session, onOpen
   const [typeFilter, setTypeFilter] = useState("ALL");
   const [escalationOnly, setEscalationOnly] = useState(false);
 
-  const sourceList = mode === "queue" ? requests : allRequests;
+  const sourceList = useMemo(
+    () => (mode === "queue" ? requests.filter((r) => !isFinalizedStatus(r.status)) : allRequests),
+    [mode, requests, allRequests]
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return sourceList.filter((r) => {
-      if (statusFilter !== "ALL" && r.status !== statusFilter) return false;
+      if (statusFilter === "finalized" && !isFinalizedStatus(r.status)) return false;
+      if (statusFilter !== "ALL" && statusFilter !== "finalized" && r.status !== statusFilter) return false;
       if (typeFilter !== "ALL" && r.request_type !== typeFilter) return false;
       if (escalationOnly && !r.escalation_required) return false;
       if (!q) return true;
@@ -33,9 +37,10 @@ export function QueueOverviewPage({ requests, allRequests, mode, session, onOpen
     (r) => r.status === "awaiting_approval" && r.lsa_review_completed
   ).length;
   const escalatedCount = allRequests.filter((r) => r.escalation_required).length;
-  const finalizedCount = allRequests.filter(
-    (r) => r.status === "approved" || r.status === "rejected"
-  ).length;
+  const approvedCount = allRequests.filter((r) => r.status === "approved").length;
+  const rejectedCount = allRequests.filter((r) => r.status === "rejected").length;
+  const resolvedCount = allRequests.filter((r) => r.status === "resolved").length;
+  const finalizedCount = allRequests.filter((r) => isFinalizedStatus(r.status)).length;
 
   return (
     <div className="stack-lg">
@@ -58,7 +63,10 @@ export function QueueOverviewPage({ requests, allRequests, mode, session, onOpen
         <div className="metric-card">
           <div className="metric-label">Final Decisions</div>
           <div className="metric-value tabular-nums">{finalizedCount}</div>
-          <div className="metric-hint">Approved / Rejected ({allRequests.length} total)</div>
+          <div className="metric-hint">
+            {approvedCount} Approved · {rejectedCount} Rejected
+            {resolvedCount > 0 ? ` · ${resolvedCount} Resolved` : ""} ({allRequests.length} total)
+          </div>
         </div>
       </section>
 
@@ -105,8 +113,10 @@ export function QueueOverviewPage({ requests, allRequests, mode, session, onOpen
               <option value="ALL">All Statuses</option>
               <option value="awaiting_approval">Awaiting Approval</option>
               <option value="awaiting_info">Awaiting Info</option>
+              <option value="finalized">Final Decisions (Approved / Rejected / Resolved)</option>
               <option value="approved">Approved</option>
               <option value="rejected">Rejected</option>
+              <option value="resolved">Resolved</option>
             </select>
             <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 600 }}>
               <input
@@ -161,14 +171,25 @@ export function QueueOverviewPage({ requests, allRequests, mode, session, onOpen
                     </td>
                     <td>{formatDateTime(req.updated_at || req.created_at)}</td>
                     <td>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        style={{ padding: "6px 12px", fontSize: 12.5 }}
-                        onClick={() => onOpenRequest(req.request_id)}
-                      >
-                        Investigate
-                      </button>
+                      {isFinalizedStatus(req.status) ? (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ padding: "6px 12px", fontSize: 12.5 }}
+                          onClick={() => onOpenRequest(req.request_id)}
+                        >
+                          View Record
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ padding: "6px 12px", fontSize: 12.5 }}
+                          onClick={() => onOpenRequest(req.request_id)}
+                        >
+                          Investigate
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}

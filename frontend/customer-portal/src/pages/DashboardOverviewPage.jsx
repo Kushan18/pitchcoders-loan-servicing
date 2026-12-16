@@ -5,6 +5,7 @@ import {
   formatDateTime,
   formatINR,
   formatRequestTypeLabel,
+  isFinalizedStatus,
 } from "../utils/formatters";
 
 export function DashboardOverviewPage({ overview, onSelectRequestType, onOpenRequest, onNavigate }) {
@@ -17,6 +18,10 @@ export function DashboardOverviewPage({ overview, onSelectRequestType, onOpenReq
   const totalPrincipal = loans.reduce((sum, l) => sum + Number(l.principal || 0), 0);
   const totalEmi = loans.reduce((sum, l) => sum + Number(l.calculated_emi ?? l.stated_emi ?? 0), 0);
   const awaitingClarification = requests.filter((r) => r.status === "awaiting_info").length;
+  const openRequestsCount = requests.filter((r) => !isFinalizedStatus(r.status)).length;
+  const approvedCount = requests.filter((r) => r.status === "approved").length;
+  const rejectedCount = requests.filter((r) => r.status === "rejected").length;
+  const resolvedCount = requests.filter((r) => r.status === "resolved").length;
 
   return (
     <div className="stack-lg">
@@ -51,9 +56,10 @@ export function DashboardOverviewPage({ overview, onSelectRequestType, onOpenReq
         </div>
         <div className="metric-card">
           <div className="metric-label">Open Requests</div>
-          <div className="metric-value tabular-nums">{requests.length}</div>
+          <div className="metric-value tabular-nums">{openRequestsCount}</div>
           <div className="metric-hint">
-            {notifications.length} notification(s) · {docSummary?.verified?.length || 0} verified doc(s)
+            {approvedCount} approved · {rejectedCount} rejected
+            {resolvedCount > 0 ? ` · ${resolvedCount} resolved` : ""} · {requests.length} total
           </div>
         </div>
       </section>

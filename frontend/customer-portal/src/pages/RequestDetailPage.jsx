@@ -2,7 +2,14 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { RequestTimeline } from "../components/RequestTimeline";
 import { StatusBadge } from "../components/StatusBadge";
 import { customerApi } from "../services/apiClient";
-import { formatDateTime, formatINR, formatRequestTypeLabel } from "../utils/formatters";
+import {
+  formatDateTime,
+  formatINR,
+  formatRequestTypeLabel,
+  formatStatusText,
+  getCustomerCurrentStatusSummary,
+  isFinalizedStatus,
+} from "../utils/formatters";
 
 export function RequestDetailPage({ session, requestId, onBack, onUpdated }) {
   const [detail, setDetail] = useState(null);
@@ -124,6 +131,8 @@ export function RequestDetailPage({ session, requestId, onBack, onUpdated }) {
   const docs = detail.document_checklist?.required_docs || [];
   const calc = detail.calculation_results || {};
   const policyFindings = detail.policy_findings || [];
+  const isTerminal = isFinalizedStatus(detail.status);
+  const statusSummary = getCustomerCurrentStatusSummary(detail);
 
   return (
     <div className="stack-lg">
@@ -211,18 +220,47 @@ export function RequestDetailPage({ session, requestId, onBack, onUpdated }) {
       <div className="grid-2">
         <section className="card">
           <h3 className="card-title" style={{ marginBottom: 10 }}>Recommendation & Explanation</h3>
-          <div className="alert alert-info" style={{ marginBottom: 12 }}>
-            <strong>Latest Recommendation:</strong> {detail.recommendation || "Pending investigation"}
+          <div className={`alert alert-${statusSummary.variant}`} style={{ marginBottom: 12 }}>
+            <strong>Current Status:</strong> {statusSummary.message}
           </div>
-          <p style={{ margin: "0 0 12px", color: "var(--navy-800)" }}>
-            {detail.explanation || "Investigation summary will appear once workflow stages complete."}
-          </p>
           {detail.decision && (
-            <div className={`alert ${detail.decision === "approve" || detail.decision === "approved" ? "alert-success" : "alert-danger"}`}>
-              <strong>Final Employee Decision:</strong> {detail.decision}
+            <div
+              className={`alert ${
+                detail.decision === "approve" || detail.decision === "approved"
+                  ? "alert-success"
+                  : "alert-danger"
+              }`}
+              style={{ marginBottom: 12 }}
+            >
+              <strong>Final Employee Decision:</strong> {formatStatusText(detail.decision)}
               {detail.feedback && <div style={{ marginTop: 4 }}>Feedback: {detail.feedback}</div>}
             </div>
           )}
+          {isTerminal ? (
+            <details
+              style={{
+                marginBottom: 12,
+                padding: "8px 12px",
+                background: "var(--surface-bg)",
+                borderRadius: 8,
+                border: "1px solid var(--slate-200)",
+              }}
+            >
+              <summary style={{ cursor: "pointer", fontWeight: 650, fontSize: 13, color: "var(--navy-800)" }}>
+                Historical AI Investigation Recommendation (Pre-Decision Snapshot)
+              </summary>
+              <p style={{ margin: "8px 0 0", fontSize: 13, color: "var(--slate-700)" }}>
+                {detail.recommendation || "Unavailable"}
+              </p>
+            </details>
+          ) : (
+            <div className="alert alert-info" style={{ marginBottom: 12 }}>
+              <strong>AI Recommendation:</strong> {detail.recommendation || "Pending investigation"}
+            </div>
+          )}
+          <p style={{ margin: 0, color: "var(--navy-800)" }}>
+            {detail.explanation || "Investigation summary will appear once workflow stages complete."}
+          </p>
         </section>
 
         <section className="card">

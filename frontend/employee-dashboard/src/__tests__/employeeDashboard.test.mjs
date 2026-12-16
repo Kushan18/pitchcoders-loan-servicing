@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { parseEmployeeToken, isTokenExpired } from "../utils/tokenAuth.js";
-import { REQUEST_TYPE_LABELS, formatINR, getStatusVariant } from "../utils/formatters.js";
+import { REQUEST_TYPE_LABELS, formatINR, getCurrentStatusSummary, getStatusVariant, isFinalizedStatus } from "../utils/formatters.js";
 import { ApiError, apiRequest } from "../services/apiClient.js";
 
 function b64UrlJson(obj) {
@@ -140,4 +140,49 @@ test("useEmployeeQueue refresh callback stays independent of inline onUnauthoriz
   const hookSource = fs.readFileSync(hookPath, "utf8");
   assert.match(hookSource, /onUnauthorizedRef/);
   assert.doesNotMatch(hookSource, /useCallback\([\s\S]*?\[session\?\.token,\s*onUnauthorized\]/);
+});
+
+test("final decision status summary replaces stale pending recommendation wording and hides Investigate on completed rows", () => {
+  assert.equal(isFinalizedStatus("approved"), true);
+  assert.equal(isFinalizedStatus("rejected"), true);
+  assert.equal(isFinalizedStatus("resolved"), true);
+  assert.equal(isFinalizedStatus("awaiting_approval"), false);
+  assert.equal(isFinalizedStatus("awaiting_info"), false);
+
+  const approvedSummary = getCurrentStatusSummary({ status: "approved", lsa_review_completed: true });
+  assert.equal(approvedSummary.variant, "success");
+  assert.equal(approvedSummary.message, "RM approval recorded.");
+
+  const rejectedSummary = getCurrentStatusSummary({ status: "rejected", lsa_review_completed: true });
+  assert.equal(rejectedSummary.variant, "danger");
+  assert.equal(rejectedSummary.message, "RM rejection recorded.");
+
+  const resolvedSummary = getCurrentStatusSummary({ status: "resolved", lsa_review_completed: true });
+  assert.equal(resolvedSummary.variant, "success");
+  assert.equal(resolvedSummary.message, "Final servicing resolution recorded.");
+
+  const pendingRmSummary = getCurrentStatusSummary({ status: "awaiting_approval", lsa_review_completed: true });
+  assert.equal(pendingRmSummary.variant, "info");
+  assert.match(pendingRmSummary.message, /Pending Relationship Manager final decision/i);
+
+  const pendingLsaSummary = getCurrentStatusSummary({ status: "awaiting_approval", lsa_review_completed: false });
+  assert.equal(pendingLsaSummary.variant, "info");
+  assert.match(pendingLsaSummary.message, /Pending mandatory Loan Servicing Agent review/i);
+
+  const queueSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../pages/QueueOverviewPage.jsx"),
+    "utf8"
+  );
+  assert.match(queueSource, /isFinalizedStatus\(req\.status\)/);
+  assert.match(queueSource, /View Record/);
+  assert.match(queueSource, /Resolved/);
+  assert.match(queueSource, /Final Decisions \(Approved \/ Rejected \/ Resolved\)/);
+
+  const detailSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../pages/InvestigationDetailPage.jsx"),
+    "utf8"
+  );
+  assert.match(detailSource, /Historical AI Investigation Recommendation/);
+  assert.match(detailSource, /Read-Only Final Decision Recorded/);
+  assert.match(detailSource, /alert-\$\{statusSummary\.variant\}/);
 });

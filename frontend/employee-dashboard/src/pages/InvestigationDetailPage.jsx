@@ -7,6 +7,8 @@ import {
   formatINR,
   formatRequestType,
   formatStatusText,
+  getCurrentStatusSummary,
+  isFinalizedStatus,
 } from "../utils/formatters";
 
 export function InvestigationDetailPage({ session, requestId, onBack, onActionCompleted }) {
@@ -171,7 +173,8 @@ export function InvestigationDetailPage({ session, requestId, onBack, onActionCo
   const checklist = detail.document_checklist?.required_docs || [];
   const explain = detail.explainability || {};
 
-  const isTerminal = detail.status === "approved" || detail.status === "rejected" || detail.status === "resolved";
+  const isTerminal = isFinalizedStatus(detail.status);
+  const statusSummary = getCurrentStatusSummary(detail);
   const canLsaAct =
     session?.role === "loan_servicing_agent" &&
     detail.status === "awaiting_approval" &&
@@ -218,14 +221,42 @@ export function InvestigationDetailPage({ session, requestId, onBack, onActionCo
           </div>
           <div>
             <StatusBadge
-              status={detail.lsa_review_completed ? "verified" : "pending"}
-              label={detail.lsa_review_completed ? "LSA Review Complete" : "LSA Review Pending"}
+              status={isTerminal ? detail.status : detail.lsa_review_completed ? "verified" : "pending"}
+              label={
+                isTerminal
+                  ? statusSummary.label
+                  : detail.lsa_review_completed
+                    ? "LSA Review Complete"
+                    : "LSA Review Pending"
+              }
             />
           </div>
         </div>
-        <div className="alert alert-info" style={{ marginBottom: 10 }}>
-          <strong>System Recommendation:</strong> {detail.recommendation || "Unavailable"}
+        <div className={`alert alert-${statusSummary.variant}`} style={{ marginBottom: 10 }}>
+          <strong>Current Status:</strong> {statusSummary.message}
         </div>
+        {isTerminal ? (
+          <details
+            style={{
+              marginBottom: 10,
+              padding: "8px 12px",
+              background: "var(--surface-bg)",
+              borderRadius: 8,
+              border: "1px solid var(--slate-200)",
+            }}
+          >
+            <summary style={{ cursor: "pointer", fontWeight: 650, fontSize: 13, color: "var(--navy-800)" }}>
+              Historical AI Investigation Recommendation (Pre-Decision Snapshot)
+            </summary>
+            <p style={{ margin: "8px 0 0", fontSize: 13, color: "var(--slate-700)" }}>
+              {detail.recommendation || "Unavailable"}
+            </p>
+          </details>
+        ) : (
+          <div className="alert alert-info" style={{ marginBottom: 10 }}>
+            <strong>AI Recommendation:</strong> {detail.recommendation || "Unavailable"}
+          </div>
+        )}
         <p style={{ margin: 0, color: "var(--navy-800)" }}>{detail.explanation}</p>
       </section>
 
@@ -241,9 +272,13 @@ export function InvestigationDetailPage({ session, requestId, onBack, onActionCo
         </div>
 
         {isTerminal ? (
-          <div className={`alert ${detail.status === "approved" ? "alert-success" : "alert-danger"}`}>
-            <strong>Final Decision Recorded ({formatStatusText(detail.status)}):</strong>{" "}
+          <div className={`alert alert-${statusSummary.variant}`}>
+            <strong>Read-Only Final Decision Recorded ({formatStatusText(detail.status)}):</strong>{" "}
             {detail.feedback || "No feedback recorded."}
+            <div style={{ marginTop: 4, fontSize: 12.5 }}>
+              {detail.decided_by ? `Decided by ${detail.decided_by}` : "Final employee decision recorded"}
+              {detail.decided_at ? ` on ${formatDateTime(detail.decided_at)}` : ""}. Investigation details and audit history remain preserved in read-only mode.
+            </div>
           </div>
         ) : detail.status === "awaiting_info" ? (
           <div className="alert alert-warning">
