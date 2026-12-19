@@ -1,21 +1,74 @@
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+def _validate_optional_iso_date(value: Optional[str], field_name: str) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    try:
+        date.fromisoformat(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must be a valid YYYY-MM-DD date") from exc
+    return cleaned
+
+
+class ClarificationResponsePayload(BaseModel):
+    """Strict allowlisted schema for customer clarification responses."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    customer_response: Optional[str] = Field(None, max_length=2000)
+    loan_id: Optional[str] = Field(None, max_length=64)
+    requested_new_date: Optional[str] = Field(None, max_length=32)
+    request_date: Optional[str] = Field(None, max_length=32)
+
+    @field_validator("customer_response", "loan_id")
+    @classmethod
+    def strip_optional_text(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        return cleaned if cleaned else None
+
+    @field_validator("requested_new_date")
+    @classmethod
+    def validate_requested_new_date(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_optional_iso_date(v, "requested_new_date")
+
+    @field_validator("request_date")
+    @classmethod
+    def validate_request_date(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_optional_iso_date(v, "request_date")
+
+    @model_validator(mode="after")
+    def require_at_least_one_field(self) -> "ClarificationResponsePayload":
+        if not any(
+            (
+                self.customer_response,
+                self.loan_id,
+                self.requested_new_date,
+                self.request_date,
+            )
+        ):
+            raise ValueError("Clarification response must contain at least one non-empty allowlisted field")
+        return self
 
 
 class ClarificationSubmitRequest(BaseModel):
     """Customer clarification payload to resume an awaiting_info workflow."""
 
-    response: Dict[str, Any] = Field(..., description="Clarification key-value fields provided by customer")
-    expected_version: Optional[int] = Field(None, description="Optional optimistic concurrency version")
+    model_config = ConfigDict(extra="forbid")
 
-    @field_validator("response")
-    @classmethod
-    def validate_non_empty_response(cls, v: Dict[str, Any]) -> Dict[str, Any]:
-        if not v or not any(val is not None and str(val).strip() != "" for val in v.values()):
-            raise ValueError("Clarification response must contain at least one non-empty field")
-        return v
+    response: ClarificationResponsePayload = Field(
+        ..., description="Allowlisted clarification fields provided by customer"
+    )
+    expected_version: Optional[int] = Field(None, description="Optional optimistic concurrency version")
 
 
 class LSAReviewRequest(BaseModel):

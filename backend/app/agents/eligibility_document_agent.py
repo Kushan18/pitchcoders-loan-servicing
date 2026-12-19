@@ -772,7 +772,7 @@ def assess_eligibility(
     else:
         loan_details = dict(raw_loan_details)
     if isinstance(request_context, dict) and loan_details:
-        for req_key in ("requested_new_date", "request_date", "payment_change_evidence"):
+        for req_key in ("requested_new_date", "request_date"):
             if loan_details.get(req_key) is None and request_context.get(req_key) is not None:
                 loan_details[req_key] = request_context[req_key]
     investigator_missing = investigation.get("missing_information", [])

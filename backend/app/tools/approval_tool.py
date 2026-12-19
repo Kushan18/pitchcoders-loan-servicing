@@ -26,6 +26,27 @@ class InvalidApprovalActionError(ApprovalError):
     """Raised when an invalid action, missing feedback, or wrong workflow status occurs."""
 
 
+def validate_rm_separation_of_duty(lsa_review: Any, manager_id: str) -> None:
+    """Ensure RM final approval/rejection is performed by a different employee than LSA review."""
+    if not isinstance(lsa_review, dict) or not lsa_review.get("completed"):
+        raise ReviewPrerequisiteError(
+            "Mandatory Loan Servicing Agent review must be completed before Relationship Manager approval or rejection."
+        )
+    lsa_reviewer_id = lsa_review.get("reviewer_id")
+    if not isinstance(lsa_reviewer_id, str) or not lsa_reviewer_id.strip():
+        raise ReviewPrerequisiteError(
+            "Completed Loan Servicing Agent review is missing reviewer identity for separation-of-duty verification."
+        )
+    clean_manager_id = manager_id.strip() if isinstance(manager_id, str) else ""
+    if not clean_manager_id:
+        raise InvalidApprovalActionError("manager_id is required")
+    if lsa_reviewer_id.strip().lower() == clean_manager_id.lower():
+        raise AuthorizationActionError(
+            "Separation of duty violation: the Relationship Manager making the final decision "
+            "must not be the same employee who performed the Loan Servicing Agent review."
+        )
+
+
 def get_employee_queue(
     store: WorkflowStore,
     include_awaiting_info: bool = True,
@@ -211,6 +232,7 @@ def submit_rm_decision(
             raise ReviewPrerequisiteError(
                 "Mandatory Loan Servicing Agent review must be completed before Relationship Manager approval or rejection."
             )
+        validate_rm_separation_of_duty(record["state"].get("lsa_review"), manager_id)
 
     version_to_use = record["version"] if expected_version is None else expected_version
     state = dict(record["state"])

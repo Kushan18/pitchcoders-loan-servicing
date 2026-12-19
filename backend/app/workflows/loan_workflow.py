@@ -17,12 +17,14 @@ from backend.app.agents import (
     supervisor,
 )
 from backend.app.core.llm_client import get_llm_client
+from backend.app.schemas.workflow_actions import ClarificationResponsePayload
 from backend.app.tools.approval_tool import (
     ALLOWED_LSA_ACTIONS,
     ALLOWED_RM_DECISIONS,
     AuthorizationActionError,
     InvalidApprovalActionError,
     ReviewPrerequisiteError,
+    validate_rm_separation_of_duty,
 )
 from backend.app.workflows.persistence import (
     DEFAULT_WORKFLOW_DB_PATH,
@@ -60,28 +62,19 @@ def _status_value(status: Any) -> str:
     return status.value if isinstance(status, StateStatus) else str(status)
 
 
-def _extract_supplied_fixtures(state: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[List[Dict[str, Any]]]]:
-    """Extract explicitly supplied test/clarification payloads without inventing CSV data."""
-    ctx = state.get("context") or {}
-    if not isinstance(ctx, dict):
-        ctx = {}
-    clar = state.get("clarification_response") or {}
-    if not isinstance(clar, dict):
-        clar = {}
-
-    supplied_loan = ctx.get("supplied_loan_data")
-    if isinstance(supplied_loan, dict):
-        supplied_loan = dict(supplied_loan)
-        # Merge any customer-clarified loan parameters if synthetic fixture is present
-        for k in ("original_due_date", "requested_new_date", "request_date", "payment_change_evidence"):
-            if k in clar and clar[k] is not None:
-                supplied_loan[k] = clar[k]
-    else:
-        supplied_loan = None
-
-    supplied_customer = ctx.get("supplied_customer_data")
-    supplied_history = ctx.get("supplied_payment_history")
-    return supplied_loan, supplied_customer, supplied_history
+def _merge_clarification_into_loan_fixture(
+    supplied_loan: Optional[Dict[str, Any]],
+    clarification_response: Any,
+) -> Optional[Dict[str, Any]]:
+    """Apply only allowlisted customer clarification fields onto DI test loan fixtures."""
+    if not isinstance(supplied_loan, dict):
+        return None
+    merged = dict(supplied_loan)
+    clar = clarification_response if isinstance(clarification_response, dict) else {}
+    for k in ("requested_new_date", "request_date"):
+        if k in clar and clar[k] is not None:
+            merged[k] = clar[k]
+    return merged
 
 
 class LoanWorkflowRunner:
@@ -96,6 +89,7 @@ class LoanWorkflowRunner:
         retry_backoff_base_seconds: float = 0.05,
         enable_llm_summary: Optional[bool] = None,
         llm_client: Optional[Any] = None,
+        test_fixtures: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.db_path = Path(db_path) if db_path else DEFAULT_WORKFLOW_DB_PATH
         self.store = WorkflowStore(self.db_path)
@@ -108,6 +102,38 @@ class LoanWorkflowRunner:
         else:
             self.enable_llm_summary = bool(enable_llm_summary)
         self._llm_client = llm_client
+        # Test fixtures may be supplied ONLY via explicit constructor dependency injection, never API context.
+        self._test_fixtures = dict(test_fixtures) if isinstance(test_fixtures, dict) else None
+
+    def has_injected_loan_fixture(self, customer_id: str, loan_id: str) -> bool:
+        """Check whether an explicit DI test fixture owns the specified (customer_id, loan_id)."""
+        if not self._test_fixtures:
+            return False
+        loan_data = self._test_fixtures.get("loan_data")
+        if not isinstance(loan_data, dict):
+            return False
+        fix_loan_id = loan_data.get("loan_id") or self._test_fixtures.get("loan_id")
+        fix_cust_id = loan_data.get("customer_id") or self._test_fixtures.get("customer_id")
+        if fix_loan_id and fix_loan_id != loan_id:
+            return False
+        if fix_cust_id and fix_cust_id != customer_id:
+            return False
+        return bool(fix_loan_id)
+
+    def _get_injected_test_fixtures(
+        self, state: Dict[str, Any]
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[List[Dict[str, Any]]]]:
+        if not self._test_fixtures:
+            return None, None, None
+        supplied_loan = _merge_clarification_into_loan_fixture(
+            self._test_fixtures.get("loan_data"),
+            state.get("clarification_response"),
+        )
+        raw_cust = self._test_fixtures.get("customer_data")
+        supplied_customer = dict(raw_cust) if isinstance(raw_cust, dict) else None
+        raw_hist = self._test_fixtures.get("payment_history")
+        supplied_history = list(raw_hist) if isinstance(raw_hist, list) else None
+        return supplied_loan, supplied_customer, supplied_history
 
     def _record_stage_audit(
         self,
@@ -224,10 +250,7 @@ class LoanWorkflowRunner:
 
         def route_after_supervisor(state: WorkflowState) -> str:
             cust = state.get("customer_id") or ""
-            ctx = state.get("context") or {}
             if not isinstance(cust, str) or not cust.strip():
-                return "clarification_gate"
-            if isinstance(ctx, dict) and ctx.get("require_clarification") and not state.get("clarification_response"):
                 return "clarification_gate"
             return "account_investigation"
 
@@ -239,7 +262,7 @@ class LoanWorkflowRunner:
             cycle = int(state.get("investigation_cycle") or 1)
             completed = list(state.get("completed_stages") or [])
 
-            supplied_loan, supplied_customer, supplied_history = _extract_supplied_fixtures(state)
+            supplied_loan, supplied_customer, supplied_history = self._get_injected_test_fixtures(state)
 
             def _call() -> Dict[str, Any]:
                 if supplied_loan is not None or supplied_customer is not None or supplied_history is not None:
@@ -321,9 +344,7 @@ class LoanWorkflowRunner:
             if "policy_research" in completed and state.get("policy_findings") is not None:
                 return {}
 
-            ctx = state.get("context") or {}
-            custom_query = ctx.get("policy_query_override") if isinstance(ctx, dict) else None
-            query = custom_query or POLICY_QUERY_MAP.get(request_type, f"{request_type} policy requirements")
+            query = POLICY_QUERY_MAP.get(request_type, f"{request_type} policy requirements")
 
             res, retries_used, err = self._run_with_retries(
                 req_id,
@@ -387,7 +408,7 @@ class LoanWorkflowRunner:
             loan_id = state.get("loan_id")
             cycle = int(state.get("investigation_cycle") or 1)
             completed = list(state.get("completed_stages") or [])
-            supplied_loan, _, _ = _extract_supplied_fixtures(state)
+            supplied_loan, _, _ = self._get_injected_test_fixtures(state)
 
             def _call() -> Dict[str, Any]:
                 kwargs: Dict[str, Any] = {"loan_id": loan_id}
@@ -612,17 +633,22 @@ class LoanWorkflowRunner:
                 "missing_information": missing,
             })
 
-            if not isinstance(response, dict) or not any(v is not None and str(v).strip() != "" for v in response.values()):
-                raise ClarificationError("Clarification response must be a non-empty dictionary")
+            try:
+                validated = ClarificationResponsePayload.model_validate(response)
+            except Exception as exc:
+                raise ClarificationError(f"Invalid clarification response: {exc}") from exc
 
+            clean_response = validated.model_dump(exclude_none=True)
             merged_ctx = dict(state.get("context") or {})
-            merged_ctx.update(response)
+            for key in ("customer_response", "loan_id", "requested_new_date", "request_date"):
+                if key in clean_response:
+                    merged_ctx[key] = clean_response[key]
 
-            resumed_cust = str(response.get("customer_id") or state.get("customer_id") or "").strip()
+            resumed_cust = str(state.get("customer_id") or "").strip()
             if not resumed_cust:
                 raise ClarificationError("customer_id remains empty after clarification")
 
-            resumed_loan_id = response.get("loan_id") or state.get("loan_id")
+            resumed_loan_id = clean_response.get("loan_id") or state.get("loan_id")
             next_cycle = int(state.get("investigation_cycle") or 1) + 1
             resumed_state = update_status(dict(paused_state), StateStatus.UNDER_INVESTIGATION, actor=resumed_cust)
 
@@ -634,7 +660,7 @@ class LoanWorkflowRunner:
                 "customer_id": resumed_cust,
                 "loan_id": resumed_loan_id,
                 "context": merged_ctx,
-                "clarification_response": response,
+                "clarification_response": clean_response,
                 "clarification_prompt": None,
                 "status": StateStatus.UNDER_INVESTIGATION,
                 "status_history": resumed_state["status_history"],
@@ -665,6 +691,8 @@ class LoanWorkflowRunner:
                 raise InvalidApprovalActionError(f"Invalid LSA action '{action}'")
 
             reviewer_id = str(payload.get("actor_id") or "").strip()
+            if not reviewer_id:
+                raise InvalidApprovalActionError("reviewer_id is required")
             notes = str(payload.get("notes") or "").strip()
             now_iso = _utc_now_iso()
 
@@ -715,14 +743,10 @@ class LoanWorkflowRunner:
             if decision not in ALLOWED_RM_DECISIONS:
                 raise InvalidApprovalActionError(f"Invalid RM decision '{decision}'")
 
+            manager_id = str(payload.get("actor_id") or "").strip()
             lsa_review = state.get("lsa_review")
             if decision in ("approve", "reject"):
-                if not isinstance(lsa_review, dict) or not lsa_review.get("completed"):
-                    raise ReviewPrerequisiteError(
-                        "Mandatory Loan Servicing Agent review must be completed before RM approval or rejection."
-                    )
-
-            manager_id = str(payload.get("actor_id") or "").strip()
+                validate_rm_separation_of_duty(lsa_review, manager_id)
             feedback = str(payload.get("feedback") or "").strip()
 
             if decision == "reject" and not feedback:
@@ -931,17 +955,18 @@ class LoanWorkflowRunner:
             raise ClarificationError(
                 f"Clarification cannot be submitted when status is '{record['status']}'"
             )
-        if not isinstance(response_payload, dict) or not any(
-            v is not None and str(v).strip() != "" for v in response_payload.values()
-        ):
-            raise ClarificationError("Clarification response must contain at least one non-empty field")
+        try:
+            validated = ClarificationResponsePayload.model_validate(response_payload)
+        except Exception as exc:
+            raise ClarificationError(f"Invalid clarification response: {exc}") from exc
+        clean_response = validated.model_dump(exclude_none=True)
 
         ver = record["version"] if expected_version is None else expected_version
         if record["version"] != ver:
             from backend.app.workflows.persistence import ConcurrencyConflictError
             raise ConcurrencyConflictError(f"Expected version {ver}, got {record['version']}")
 
-        self.store.answer_clarification(request_id, response_payload)
+        self.store.answer_clarification(request_id, clean_response)
         self._record_stage_audit(
             request_id,
             event_type="clarification_submitted",
@@ -950,13 +975,13 @@ class LoanWorkflowRunner:
             from_status=StateStatus.AWAITING_INFO.value,
             to_status=StateStatus.UNDER_INVESTIGATION.value,
             summary="Customer submitted clarification; resuming workflow investigation.",
-            payload={"response": response_payload},
+            payload={"response": clean_response},
         )
 
         config = {"configurable": {"thread_id": request_id}}
         with get_sqlite_saver(self.db_path) as saver:
             compiled = self._build_graph(saver)
-            result = compiled.invoke(Command(resume=response_payload), config=config)
+            result = compiled.invoke(Command(resume=clean_response), config=config)
 
         updated = self._sync_after_graph(request_id, ver, result)
         self.store.record_notification(
@@ -983,6 +1008,8 @@ class LoanWorkflowRunner:
             raise AuthorizationActionError(
                 f"Role '{reviewer_role}' cannot perform Loan Servicing Agent review"
             )
+        if not isinstance(reviewer_id, str) or not reviewer_id.strip():
+            raise InvalidApprovalActionError("reviewer_id is required")
         if action not in ALLOWED_LSA_ACTIONS:
             raise InvalidApprovalActionError(f"Invalid LSA action '{action}'")
         record = self.store.get_request(request_id)
@@ -1084,6 +1111,8 @@ class LoanWorkflowRunner:
             raise AuthorizationActionError(
                 f"Role '{manager_role}' is not authorized to perform Relationship Manager decisions"
             )
+        if not isinstance(manager_id, str) or not manager_id.strip():
+            raise InvalidApprovalActionError("manager_id is required")
         if decision not in ALLOWED_RM_DECISIONS:
             raise InvalidApprovalActionError(f"Invalid RM decision '{decision}'")
 
@@ -1102,6 +1131,7 @@ class LoanWorkflowRunner:
                 raise ReviewPrerequisiteError(
                     "Mandatory Loan Servicing Agent review must be completed before Relationship Manager approval or rejection."
                 )
+            validate_rm_separation_of_duty(record["state"].get("lsa_review"), manager_id)
 
         clean_feedback = feedback.strip() if isinstance(feedback, str) else ""
         if decision == "reject" and not clean_feedback:

@@ -6,10 +6,13 @@ from pathlib import Path
 
 from backend.app.agents import policy_agent
 from backend.app.tools.approval_tool import (
+    AuthorizationActionError,
     InvalidApprovalActionError,
     ReviewPrerequisiteError,
 )
-from backend.app.workflows.loan_workflow import LoanWorkflowRunner
+from langgraph.types import Command
+from backend.app.workflows.loan_workflow import ClarificationError, LoanWorkflowRunner
+from backend.app.workflows.persistence import get_sqlite_saver
 from backend.app.workflows.state import ReviewStage, StateStatus
 
 
@@ -46,27 +49,32 @@ class Subgroup4BWorkflowTests(unittest.TestCase):
             self.assertIsNone(state.get("decision"))
 
     def test_checkpoint_persistence_and_recovery_across_runner_restart(self) -> None:
-        rec, _ = self.runner.start_request(
+        injected_fixtures = {
+            "customer_id": "SYNTH-CUST-REC",
+            "loan_id": "SYNTH-LOAN-REC",
+            "loan_data": {
+                "loan_id": "SYNTH-LOAN-REC",
+                "customer_id": "SYNTH-CUST-REC",
+                "age_months": 18,
+                "on_time_emi_count": 15,
+                "dti_ratio": 42.0,
+                "payment_extensions_last_12m": 0,
+                "principal": 100000,
+                "annual_rate": 10,
+                "term_months": 12,
+            },
+        }
+        di_runner = LoanWorkflowRunner(db_path=self.db_path, test_fixtures=injected_fixtures)
+        rec, _ = di_runner.start_request(
             customer_id="SYNTH-CUST-REC",
             request_type="loan_modification",
-            context={
-                "loan_id": "SYNTH-LOAN-REC",
-                "supplied_loan_data": {
-                    "age_months": 18,
-                    "on_time_emi_count": 15,
-                    "dti_ratio": 42.0,
-                    "payment_extensions_last_12m": 0,
-                    "principal": 100000,
-                    "annual_rate": 10,
-                    "term_months": 12,
-                },
-            },
+            context={"loan_id": "SYNTH-LOAN-REC"},
         )
         req_id = rec["request_id"]
         self.assertEqual(rec["state"]["eligibility_status"], "eligible")
 
         # Simulate process restart with a brand-new runner instance
-        recovered_runner = LoanWorkflowRunner(db_path=self.db_path)
+        recovered_runner = LoanWorkflowRunner(db_path=self.db_path, test_fixtures=injected_fixtures)
         snap = recovered_runner.get_checkpoint_snapshot(req_id)
         self.assertEqual(snap["next"], ("lsa_review_gate",))
 
@@ -97,19 +105,26 @@ class Subgroup4BWorkflowTests(unittest.TestCase):
             policy_calls["count"] += 1
             return policy_agent.retrieve_policy(query=query, request_type=request_type)
 
-        runner = LoanWorkflowRunner(db_path=self.db_path, policy_fn=tracked_policy)
-        rec, _ = runner.start_request(
-            customer_id="SYNTH-CUST-CLAR",
-            request_type="payment_date_change",
-            context={
+        runner = LoanWorkflowRunner(
+            db_path=self.db_path,
+            policy_fn=tracked_policy,
+            test_fixtures={
+                "customer_id": "SYNTH-CUST-CLAR",
                 "loan_id": "SYNTH-LOAN-CLAR",
-                "supplied_loan_data": {
+                "loan_data": {
+                    "loan_id": "SYNTH-LOAN-CLAR",
+                    "customer_id": "SYNTH-CUST-CLAR",
                     "last_payment_date_change_monthsago": 8,
                     "original_due_date": "2026-06-05",
                     "request_date": "2026-05-25",
                     "total_payment_date_changes": 1,
                 },
             },
+        )
+        rec, _ = runner.start_request(
+            customer_id="SYNTH-CUST-CLAR",
+            request_type="payment_date_change",
+            context={"loan_id": "SYNTH-LOAN-CLAR"},
         )
         req_id = rec["request_id"]
         self.assertEqual(policy_calls["count"], 1)
@@ -218,6 +233,79 @@ class Subgroup4BWorkflowTests(unittest.TestCase):
         self.assertEqual(rec_fail["status"], StateStatus.AWAITING_APPROVAL.value)
         fail_events = [e for e in runner_fail.store.get_audit_events(rec_fail["request_id"]) if e["event_type"] == "tool_error"]
         self.assertEqual(len(fail_events), 3)
+
+    def test_p0_context_fixture_injection_ignored_and_direct_graph_rm_separation_of_duty(self) -> None:
+        # 1. Context-injected supplied_* fixtures must be ignored by LoanWorkflowRunner
+        rec, _ = self.runner.start_request(
+            customer_id="CUST-NO-LOAN-SYNTH",
+            request_type="loan_modification",
+            context={
+                "loan_id": "LOAN-FAKE",
+                "supplied_loan_data": {
+                    "age_months": 24,
+                    "on_time_emi_count": 24,
+                    "dti_ratio": 10.0,
+                    "payment_extensions_last_12m": 0,
+                },
+            },
+        )
+        self.assertEqual(rec["state"]["calculation_results"]["integration_status"], "csv_loaded")
+        self.assertEqual(rec["state"]["eligibility_status"], "cannot_determine")
+
+        # 2. Disallowed clarification fields fail schema validation inside runner
+        req_id = rec["request_id"]
+        awaiting = self.runner.submit_lsa_review(
+            req_id,
+            reviewer_id="emp-same-01",
+            action="clarify",
+            clarification_prompt="Provide loan_id",
+        )
+        self.assertEqual(awaiting["status"], StateStatus.AWAITING_INFO.value)
+        with self.assertRaises(ClarificationError):
+            self.runner.submit_clarification(
+                req_id,
+                customer_id="CUST-NO-LOAN-SYNTH",
+                response_payload={"customer_id": "CUST-OTHER", "customer_response": "hijack"},
+            )
+        resumed = self.runner.submit_clarification(
+            req_id,
+            customer_id="CUST-NO-LOAN-SYNTH",
+            response_payload={"customer_response": "No loan yet"},
+        )
+        self.assertEqual(resumed["status"], StateStatus.AWAITING_APPROVAL.value)
+
+        # 3. Same employee cannot make final RM decision via runner (checkpoint stays clean for distinct RM)
+        self.runner.submit_lsa_review(req_id, reviewer_id="emp-same-01", notes="LSA verified")
+        with self.assertRaises(AuthorizationActionError):
+            self.runner.submit_rm_decision(req_id, manager_id="emp-same-01", decision="approve", feedback="Self approve")
+
+        done = self.runner.submit_rm_decision(
+            req_id, manager_id="rm-distinct-99", decision="approve", feedback="Independent RM signoff"
+        )
+        self.assertEqual(done["status"], StateStatus.APPROVED.value)
+
+        # 4. Direct LangGraph compiled.invoke(Command(resume=...)) ALSO enforces separation of duty
+        rec_2, _ = self.runner.start_request(
+            customer_id="CUST-NO-LOAN-SYNTH-2",
+            request_type="loan_modification",
+        )
+        req_id_2 = rec_2["request_id"]
+        self.runner.submit_lsa_review(req_id_2, reviewer_id="emp-same-02", notes="LSA verified")
+        config_2 = {"configurable": {"thread_id": req_id_2}}
+        with get_sqlite_saver(self.db_path) as saver:
+            compiled = self.runner._build_graph(saver)
+            with self.assertRaises(AuthorizationActionError):
+                compiled.invoke(
+                    Command(
+                        resume={
+                            "role": "relationship_manager",
+                            "actor_id": "emp-same-02",
+                            "decision": "approve",
+                            "feedback": "Direct graph bypass",
+                        }
+                    ),
+                    config=config_2,
+                )
 
 
 if __name__ == "__main__":

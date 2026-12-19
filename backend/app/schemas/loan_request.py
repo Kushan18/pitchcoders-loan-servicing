@@ -1,7 +1,52 @@
 from __future__ import annotations
 
-from typing import Literal, Optional, Dict, Any
-from pydantic import BaseModel, Field, field_validator
+from datetime import date
+from typing import Literal, Optional
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+def _validate_optional_iso_date(value: Optional[str], field_name: str) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    try:
+        date.fromisoformat(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must be a valid YYYY-MM-DD date") from exc
+    return cleaned
+
+
+class LoanRequestContext(BaseModel):
+    """Strict allowlisted customer context accepted at request intake."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    loan_id: Optional[str] = Field(None, max_length=64, description="Target customer loan identifier")
+    message: Optional[str] = Field(None, max_length=2000, description="Customer message")
+    customer_note: Optional[str] = Field(None, max_length=2000, description="Customer note")
+    description: Optional[str] = Field(None, max_length=2000, description="Request description")
+    requested_new_date: Optional[str] = Field(None, max_length=32, description="Requested due date (YYYY-MM-DD)")
+    request_date: Optional[str] = Field(None, max_length=32, description="Submission date (YYYY-MM-DD)")
+
+    @field_validator("loan_id", "message", "customer_note", "description")
+    @classmethod
+    def strip_optional_text(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        return cleaned if cleaned else None
+
+    @field_validator("requested_new_date")
+    @classmethod
+    def validate_requested_new_date(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_optional_iso_date(v, "requested_new_date")
+
+    @field_validator("request_date")
+    @classmethod
+    def validate_request_date(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_optional_iso_date(v, "request_date")
 
 
 class LoanRequest(BaseModel):
@@ -27,9 +72,9 @@ class LoanRequest(BaseModel):
         "documents_needed",
     ] = Field(..., description="Type of loan servicing request")
 
-    #: Optional customer-provided context (e.g., specific details about the request)
-    context: Optional[Dict[str, Any]] = Field(
-        None, description="Optional customer-provided context or message body"
+    #: Strict allowlisted customer-provided context
+    context: Optional[LoanRequestContext] = Field(
+        None, description="Allowlisted customer-provided context or message body"
     )
 
     #: Validation: ensure request_type is one of the 5 official types

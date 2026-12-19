@@ -128,29 +128,25 @@ class Subgroup4CAPIAuthTests(unittest.TestCase):
         )
 
     def test_end_to_end_clarification_lsa_review_rm_decision_audit_and_notifications(self) -> None:
-        # 1. Customer submits payment_date_change missing requested_new_date
+        cust1_tok = create_access_token("user-cust-001", "customer", customer_id="CUST-001")
+        cust2_tok = create_access_token("user-cust-002", "customer", customer_id="CUST-002")
+
+        # 1. Customer CUST-001 submits payment_date_change missing requested_new_date (real CSV loan LOAN-001)
         r_sub = self.client.post(
             "/api/v1/requests",
-            headers=self._auth(self.cust_a_token),
+            headers=self._auth(cust1_tok),
             json={
-                "customer_id": "CUST-A",
+                "customer_id": "CUST-001",
                 "request_type": "payment_date_change",
-                "context": {
-                    "loan_id": "SYNTH-LOAN-API-1",
-                    "supplied_loan_data": {
-                        "last_payment_date_change_monthsago": 8,
-                        "original_due_date": "2026-06-05",
-                        "request_date": "2026-05-25",
-                        "total_payment_date_changes": 1,
-                    },
-                },
+                "context": {"loan_id": "LOAN-001"},
             },
         )
-        self.assertEqual(r_sub.status_code, 201)
+        self.assertEqual(r_sub.status_code, 201, r_sub.text)
         body_sub = r_sub.json()
         req_id = body_sub["request_id"]
         self.assertEqual(body_sub["status"], "awaiting_approval")
         self.assertEqual(body_sub["review_stage"], "pending_lsa_review")
+        self.assertEqual(body_sub["eligibility_status"], "cannot_determine")
 
         # 2. Employee queue shows case
         r_q = self.client.get("/api/v1/employee/queue", headers=self._auth(self.lsa_token))
@@ -186,23 +182,23 @@ class Subgroup4CAPIAuthTests(unittest.TestCase):
         self.assertEqual(r_clar_req.status_code, 200)
         self.assertEqual(r_clar_req.json()["status"], "awaiting_info")
 
-        # Customer B cannot clarify Customer A's request -> 403
+        # CUST-002 cannot clarify CUST-001's request -> 403
         self.assertEqual(
             self.client.post(
                 f"/api/v1/requests/{req_id}/clarify",
-                headers=self._auth(self.cust_b_token),
-                json={"response": {"requested_new_date": "2026-06-25"}},
+                headers=self._auth(cust2_tok),
+                json={"response": {"requested_new_date": "2027-01-12"}},
             ).status_code,
             403,
         )
 
-        # Customer A submits clarification -> resumes workflow -> awaiting_approval (eligible)
+        # CUST-001 submits clarification -> resumes workflow -> awaiting_approval (eligible)
         r_clar_sub = self.client.post(
             f"/api/v1/requests/{req_id}/clarify",
-            headers=self._auth(self.cust_a_token),
-            json={"response": {"requested_new_date": "2026-06-25"}},
+            headers=self._auth(cust1_tok),
+            json={"response": {"requested_new_date": "2027-01-12", "request_date": "2026-12-10"}},
         )
-        self.assertEqual(r_clar_sub.status_code, 200)
+        self.assertEqual(r_clar_sub.status_code, 200, r_clar_sub.text)
         self.assertEqual(r_clar_sub.json()["status"], "awaiting_approval")
         self.assertEqual(r_clar_sub.json()["eligibility_status"], "eligible")
 
@@ -239,13 +235,13 @@ class Subgroup4CAPIAuthTests(unittest.TestCase):
         # 9. Verify notifications & full audit history
         r_notifs = self.client.get(
             f"/api/v1/requests/{req_id}/notifications",
-            headers=self._auth(self.cust_a_token),
+            headers=self._auth(cust1_tok),
         )
         self.assertEqual(r_notifs.status_code, 200)
         self.assertTrue(any(n["status_at_notification"] == "approved" for n in r_notifs.json()))
 
         # Re-read request confirms status stayed 'approved' (not overwritten with 'resolved')
-        r_final = self.client.get(f"/api/v1/requests/{req_id}", headers=self._auth(self.cust_a_token))
+        r_final = self.client.get(f"/api/v1/requests/{req_id}", headers=self._auth(cust1_tok))
         self.assertEqual(r_final.status_code, 200)
         self.assertEqual(r_final.json()["status"], "approved")
 
@@ -259,6 +255,115 @@ class Subgroup4CAPIAuthTests(unittest.TestCase):
         self.assertIn("clarification_submitted", event_types)
         self.assertIn("employee_review", event_types)
         self.assertIn("employee_decision", event_types)
+
+    def test_p0_security_rejects_fixture_injection_unowned_loans_unallowlisted_clarify_and_same_actor_rm(self) -> None:
+        cust1_tok = create_access_token("user-cust-001", "customer", customer_id="CUST-001")
+
+        # 1. Fixture injection keys in request context rejected -> 422
+        for bad_ctx in (
+            {"loan_id": "LOAN-001", "supplied_loan_data": {"dti_ratio": 5.0}},
+            {"supplied_customer_data": {"customer_id": "CUST-001"}},
+            {"supplied_payment_history": [{"amount": 100}]},
+            {"payment_change_evidence": True},
+            {"require_clarification": True},
+        ):
+            r_inj = self.client.post(
+                "/api/v1/requests",
+                headers=self._auth(cust1_tok),
+                json={"customer_id": "CUST-001", "request_type": "loan_modification", "context": bad_ctx},
+            )
+            self.assertEqual(r_inj.status_code, 422, f"Expected 422 for {bad_ctx}, got {r_inj.status_code}")
+
+        # 2. Unowned / nonexistent loan_id rejected BEFORE creating a workflow request row
+        before_count = len(self.app.state.workflow_runner.store.list_requests(customer_id="CUST-001"))
+        r_other_loan = self.client.post(
+            "/api/v1/requests",
+            headers=self._auth(cust1_tok),
+            json={"customer_id": "CUST-001", "request_type": "loan_modification", "context": {"loan_id": "LOAN-003"}},
+        )
+        self.assertEqual(r_other_loan.status_code, 403)
+        r_missing_loan = self.client.post(
+            "/api/v1/requests",
+            headers=self._auth(cust1_tok),
+            json={"customer_id": "CUST-001", "request_type": "loan_modification", "context": {"loan_id": "LOAN-9999"}},
+        )
+        self.assertEqual(r_missing_loan.status_code, 404)
+        after_count = len(self.app.state.workflow_runner.store.list_requests(customer_id="CUST-001"))
+        self.assertEqual(after_count, before_count)
+
+        # 3. Create valid request and move to awaiting_info to test clarification schema & loan ownership
+        r_ok = self.client.post(
+            "/api/v1/requests",
+            headers=self._auth(cust1_tok),
+            json={"customer_id": "CUST-001", "request_type": "payment_date_change"},
+        )
+        self.assertEqual(r_ok.status_code, 201, r_ok.text)
+        req_id = r_ok.json()["request_id"]
+
+        shared_lsa_tok = create_access_token("emp-shared-01", "loan_servicing_agent")
+        shared_rm_tok = create_access_token("emp-shared-01", "relationship_manager")
+
+        r_clr = self.client.post(
+            f"/api/v1/requests/{req_id}/review",
+            headers=self._auth(shared_lsa_tok),
+            json={"action": "clarify", "clarification_prompt": "Please specify loan_id and requested_new_date"},
+        )
+        self.assertEqual(r_clr.status_code, 200)
+
+        # Disallowed clarification keys -> 422
+        for bad_clar in (
+            {"customer_id": "CUST-002", "customer_response": "spoof"},
+            {"supplied_loan_data": {"age_months": 99}},
+            {"decision": "approved", "customer_response": "override"},
+        ):
+            r_bad_c = self.client.post(
+                f"/api/v1/requests/{req_id}/clarify",
+                headers=self._auth(cust1_tok),
+                json={"response": bad_clar},
+            )
+            self.assertEqual(r_bad_c.status_code, 422)
+
+        # Clarifying with another customer's loan_id -> 403 before updating workflow
+        r_unowned_c = self.client.post(
+            f"/api/v1/requests/{req_id}/clarify",
+            headers=self._auth(cust1_tok),
+            json={"response": {"loan_id": "LOAN-003", "requested_new_date": "2027-01-12"}},
+        )
+        self.assertEqual(r_unowned_c.status_code, 403)
+        self.assertEqual(self.app.state.workflow_runner.store.get_request(req_id)["status"], "awaiting_info")
+
+        # Valid clarification with owned loan_id -> 200
+        r_good_c = self.client.post(
+            f"/api/v1/requests/{req_id}/clarify",
+            headers=self._auth(cust1_tok),
+            json={"response": {"loan_id": "LOAN-001", "requested_new_date": "2027-01-12", "request_date": "2026-12-10"}},
+        )
+        self.assertEqual(r_good_c.status_code, 200)
+
+        # 4. LSA review by emp-shared-01; same actor CANNOT approve/reject as RM -> 403
+        self.assertEqual(
+            self.client.post(
+                f"/api/v1/requests/{req_id}/review",
+                headers=self._auth(shared_lsa_tok),
+                json={"action": "complete_review", "notes": "Reviewed"},
+            ).status_code,
+            200,
+        )
+        r_same_rm = self.client.post(
+            f"/api/v1/requests/{req_id}/decision",
+            headers=self._auth(shared_rm_tok),
+            json={"decision": "approve", "feedback": "Same employee RM attempt"},
+        )
+        self.assertEqual(r_same_rm.status_code, 403)
+
+        # Distinct RM succeeds -> 200
+        r_other_rm = self.client.post(
+            f"/api/v1/requests/{req_id}/decision",
+            headers=self._auth(self.rm_token),
+            json={"decision": "approve", "feedback": "Independent RM signoff"},
+        )
+        self.assertEqual(r_other_rm.status_code, 200)
+        self.assertEqual(r_other_rm.json()["status"], "approved")
 
 
 if __name__ == "__main__":

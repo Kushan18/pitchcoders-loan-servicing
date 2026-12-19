@@ -299,6 +299,28 @@ class Subgroup4APersistenceTests(unittest.TestCase):
         self.assertIsNotNone(answered)
         self.assertEqual(answered["status"], "answered")
 
+    def test_rm_separation_of_duty_enforced_in_approval_tool(self) -> None:
+        rec = self._move_to_awaiting_approval("CUST-SOD", "loan_modification")
+        req_id = rec["request_id"]
+        reviewed = record_lsa_review(self.store, req_id, "emp-dual-01", notes="LSA check complete")
+        self.assertEqual(reviewed["review_stage"], ReviewStage.PENDING_RM_DECISION.value)
+
+        # Same employee holding RM role cannot approve or reject their own LSA review
+        with self.assertRaises(AuthorizationActionError):
+            submit_rm_decision(
+                self.store, req_id, "emp-dual-01", decision="approve", feedback="Self approval attempt"
+            )
+        with self.assertRaises(AuthorizationActionError):
+            submit_rm_decision(
+                self.store, req_id, " EMP-DUAL-01 ", decision="reject", feedback="Self rejection attempt"
+            )
+
+        # A distinct Relationship Manager succeeds
+        approved = submit_rm_decision(
+            self.store, req_id, "rm-distinct-02", decision="approve", feedback="Independent RM approval"
+        )
+        self.assertEqual(approved["status"], StateStatus.APPROVED.value)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

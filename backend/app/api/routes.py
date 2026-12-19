@@ -125,6 +125,37 @@ def _record_to_loan_response(record: Dict[str, Any]) -> LoanResponse:
     )
 
 
+def _validate_customer_loan_ownership(
+    customer_id: str,
+    loan_id: Optional[str],
+    runner: LoanWorkflowRunner,
+) -> Optional[str]:
+    """Ensure any requested loan_id exists and belongs to customer_id before persisting/resuming."""
+    if not isinstance(loan_id, str) or not loan_id.strip():
+        return None
+    clean_loan_id = loan_id.strip()
+    if runner.has_injected_loan_fixture(customer_id, clean_loan_id):
+        return clean_loan_id
+    try:
+        loan = csv_data_loader.get_loan(clean_loan_id)
+    except (FileNotFoundError, csv_data_loader.CSVDataError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="CSV banking dataset store is temporarily unavailable",
+        ) from exc
+    if loan is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Loan '{clean_loan_id}' was not found for this customer",
+        )
+    if loan.get("customer_id") != customer_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Requested loan does not belong to the authenticated customer",
+        )
+    return clean_loan_id
+
+
 @router.post(
     "/requests",
     response_model=LoanResponse,
@@ -138,11 +169,14 @@ async def submit_request(
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ) -> LoanResponse:
     enforce_customer_ownership(user, request.customer_id)
+    ctx_dict = request.context.model_dump(exclude_none=True) if request.context is not None else None
+    requested_loan_id = ctx_dict.get("loan_id") if ctx_dict else None
+    _validate_customer_loan_ownership(request.customer_id, requested_loan_id, runner)
     try:
         record, _ = runner.start_request(
             customer_id=request.customer_id,
             request_type=request.request_type,
-            context=request.context,
+            context=ctx_dict,
             idempotency_key=idempotency_key,
             actor_id=user.actor_id,
             actor_role=user.role,
@@ -215,10 +249,13 @@ async def submit_clarification_route(
     try:
         existing = runner.store.get_request(request_id)
         enforce_customer_ownership(user, existing["customer_id"])
+        clean_response = body.response.model_dump(exclude_none=True)
+        if body.response.loan_id:
+            _validate_customer_loan_ownership(existing["customer_id"], body.response.loan_id, runner)
         updated = runner.submit_clarification(
             request_id=request_id,
             customer_id=user.customer_id or user.actor_id,
-            response_payload=body.response,
+            response_payload=clean_response,
             expected_version=body.expected_version,
         )
         return _record_to_loan_response(updated)
