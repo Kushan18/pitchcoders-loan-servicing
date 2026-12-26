@@ -1,4 +1,5 @@
 import React from "react";
+import { LoanProgressCard } from "../components/LoanProgressCard";
 import { StatusBadge } from "../components/StatusBadge";
 import {
   OFFICIAL_REQUEST_TYPES,
@@ -25,6 +26,12 @@ export function DashboardOverviewPage({ overview, onSelectRequestType, onOpenReq
 
   return (
     <div className="stack-lg">
+      {loans.length === 0 && (
+        <div className="alert alert-warning" role="alert">
+          <strong>No eligible loan linked:</strong> Your profile currently has no active loan
+          accounts on file. Loan-servicing request submission is unavailable.
+        </div>
+      )}
       {awaitingClarification > 0 && (
         <div className="alert alert-warning">
           <strong>Action needed:</strong> You have {awaitingClarification} request(s) awaiting your
@@ -64,6 +71,8 @@ export function DashboardOverviewPage({ overview, onSelectRequestType, onOpenReq
         </div>
       </section>
 
+      <LoanProgressCard loans={loans} paymentHistory={overview?.payment_history || []} />
+
       <section className="card">
         <div className="card-header">
           <div>
@@ -79,6 +88,8 @@ export function DashboardOverviewPage({ overview, onSelectRequestType, onOpenReq
               key={rt.id}
               type="button"
               className="option-card"
+              disabled={loans.length === 0}
+              style={loans.length === 0 ? { opacity: 0.55, cursor: "not-allowed" } : undefined}
               onClick={() => onSelectRequestType(rt.id)}
             >
               <div style={{ fontSize: 13.5, fontWeight: 700, color: "var(--navy-900)" }}>{rt.title}</div>

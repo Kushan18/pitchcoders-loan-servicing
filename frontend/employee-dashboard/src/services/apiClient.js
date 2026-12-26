@@ -82,6 +82,17 @@ export async function apiRequest(
 }
 
 export const employeeApi = {
+  login: (username, password) =>
+    apiRequest("/api/v1/auth/login", {
+      method: "POST",
+      body: { username, password },
+    }),
+  logout: (token, refreshToken = null) =>
+    apiRequest("/api/v1/auth/logout", {
+      method: "POST",
+      token,
+      body: refreshToken ? { refresh_token: refreshToken } : {},
+    }),
   getQueue: (token, includeAwaitingInfo = true, signal = null) =>
     apiRequest(`/api/v1/employee/queue?include_awaiting_info=${includeAwaitingInfo}`, { token, signal }),
   listAllRequests: (token, signal = null) => apiRequest("/api/v1/requests", { token, signal }),
@@ -91,6 +102,28 @@ export const employeeApi = {
     apiRequest(`/api/v1/requests/${encodeURIComponent(requestId)}/audit`, { token, signal }),
   getCustomerOverview: (token, customerId, signal = null) =>
     apiRequest(`/api/v1/customers/${encodeURIComponent(customerId)}/overview`, { token, signal }),
+  listDocuments: (token, params = {}, signal = null) => {
+    const qs = new URLSearchParams();
+    if (params.customer_id) qs.set("customer_id", params.customer_id);
+    if (params.request_id) qs.set("request_id", params.request_id);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiRequest(`/api/v1/documents${suffix}`, { token, signal });
+  },
+  verifyDocument: (token, documentId, payload) =>
+    apiRequest(`/api/v1/documents/${encodeURIComponent(documentId)}/verify`, {
+      method: "POST",
+      token,
+      body: payload,
+    }),
+  downloadDocumentBlob: async (token, documentId) => {
+    const resp = await fetch(`${API_BASE_URL}/api/v1/documents/${encodeURIComponent(documentId)}/download`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!resp.ok) {
+      throw new ApiError(`Failed to download document (HTTP ${resp.status})`, resp.status, null);
+    }
+    return resp.blob();
+  },
   submitLsaReview: (token, requestId, payload) =>
     apiRequest(`/api/v1/requests/${encodeURIComponent(requestId)}/review`, {
       method: "POST",

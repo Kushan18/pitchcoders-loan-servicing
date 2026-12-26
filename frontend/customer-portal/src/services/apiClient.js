@@ -93,6 +93,17 @@ export async function apiRequest(
 }
 
 export const customerApi = {
+  login: (username, password) =>
+    apiRequest("/api/v1/auth/login", {
+      method: "POST",
+      body: { username, password },
+    }),
+  logout: (token, refreshToken = null) =>
+    apiRequest("/api/v1/auth/logout", {
+      method: "POST",
+      token,
+      body: refreshToken ? { refresh_token: refreshToken } : {},
+    }),
   getOverview: (token, customerId, signal = null) =>
     apiRequest(`/api/v1/customers/${encodeURIComponent(customerId)}/overview`, { token, signal }),
   listRequests: (token, signal = null) => apiRequest("/api/v1/requests", { token, signal }),
@@ -116,5 +127,18 @@ export const customerApi = {
         expected_version: expectedVersion,
       },
     }),
+  uploadDocument: (token, payload) =>
+    apiRequest("/api/v1/documents/upload", {
+      method: "POST",
+      token,
+      body: payload,
+    }),
+  listDocuments: (token, params = {}, signal = null) => {
+    const qs = new URLSearchParams();
+    if (params.customer_id) qs.set("customer_id", params.customer_id);
+    if (params.request_id) qs.set("request_id", params.request_id);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiRequest(`/api/v1/documents${suffix}`, { token, signal });
+  },
   getHealth: () => apiRequest("/api/v1/health"),
 };

@@ -5,6 +5,7 @@ import { StatusBadge } from "../components/StatusBadge";
 
 export function NewRequestPage({ session, overview, initialRequestType, onSubmitted, onOpenRequest }) {
   const loans = overview?.loans || [];
+  const hasLoans = loans.length > 0;
   const [requestType, setRequestType] = useState(initialRequestType || "loan_modification");
   const [loanId, setLoanId] = useState(loans[0]?.loan_id || "");
   const [customerNotes, setCustomerNotes] = useState("");
@@ -31,6 +32,10 @@ export function NewRequestPage({ session, overview, initialRequestType, onSubmit
     setError("");
     setCreatedRequest(null);
 
+    if (!hasLoans) {
+      setError("No eligible loan is linked to your account. Loan-servicing request submission is unavailable.");
+      return;
+    }
     if (requestType !== "documents_needed" && loans.length > 0 && !loanId) {
       setError("Please select a loan account for this request.");
       return;
@@ -74,6 +79,26 @@ export function NewRequestPage({ session, overview, initialRequestType, onSubmit
       setSubmitting(false);
     }
   };
+
+  if (!hasLoans) {
+    return (
+      <div className="stack-lg">
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Request Submission Unavailable</h2>
+              <p className="card-subtitle">Customer ID: <code>{session.customerId}</code></p>
+            </div>
+          </div>
+          <div className="alert alert-warning" role="alert">
+            <strong>No eligible loan is linked to this account.</strong> Loan-servicing requests
+            can only be submitted for active linked loans. If you believe this is an error, please
+            contact your branch.
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="stack-lg">

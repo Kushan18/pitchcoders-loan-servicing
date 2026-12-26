@@ -1,0 +1,77 @@
+services:
+  # Active runtime persistence currently uses SQLite WAL (WORKFLOW_DB_PATH).
+  # PostgreSQL 16 is provisioned optionally via `--profile postgres` with schema DDL ready
+  # for future runtime adapter integration.
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-loan_servicing}
+      POSTGRES_USER: ${POSTGRES_USER:-loan_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./backend/migrations/postgres/001_initial_schema.sql:/docker-entrypoint-initdb.d/001_initial_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-loan_app} -d ${POSTGRES_DB:-loan_servicing}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:?Set strong random AUTH_SECRET_KEY (>=32 chars, high entropy) in .env}
+      CHROMA_DB_PATH: /app/chroma_db
+      WORKFLOW_DB_PATH: /app/backend/data/workflow/loan_servicing.db
+      DOCUMENT_STORAGE_DIR: /app/backend/data/uploads
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:3000}
+      API_RATE_LIMIT_PER_MINUTE: ${API_RATE_LIMIT_PER_MINUTE:-300}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-}
+      ENABLE_LLM_SUMMARY: ${ENABLE_LLM_SUMMARY:-false}
+    ports:
+      - "8000:8000"
+    volumes:
+      - workflow_data:/app/backend/data/workflow
+      - upload_data:/app/backend/data/uploads
+      - chroma_data:/app/chroma_db
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  customer-portal:
+    build:
+      context: .
+      dockerfile: frontend/customer-portal/Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
+    restart: unless-stopped
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+
+  employee-dashboard:
+    build:
+      context: .
+      dockerfile: frontend/employee-dashboard/Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+
+volumes:
+  pg_data:
+  workflow_data:
+  upload_data:
+  chroma_data:

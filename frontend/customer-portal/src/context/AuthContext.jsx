@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
+import { customerApi } from "../services/apiClient";
 import { isTokenExpired, parseBearerToken } from "../utils/tokenAuth";
 
 const STORAGE_KEY = "pitchcoders_customer_auth_v1";
@@ -49,13 +50,33 @@ export function AuthProvider({ children }) {
     return parsed;
   };
 
+  const loginWithSession = (tokenResponse) => {
+    if (!tokenResponse?.access_token) {
+      throw new Error("Login response did not include an access token.");
+    }
+    const parsed = parseBearerToken(tokenResponse.access_token);
+    const enriched = {
+      ...parsed,
+      refreshToken: tokenResponse.refresh_token || null,
+      displayName: tokenResponse.user?.display_name || parsed.actorId,
+      username: tokenResponse.user?.username || parsed.actorId,
+    };
+    setSession(enriched);
+    return enriched;
+  };
+
   const logout = () => {
+    const activeToken = session?.token;
+    const activeRefresh = session?.refreshToken || null;
+    if (activeToken) {
+      customerApi.logout(activeToken, activeRefresh).catch(() => {});
+    }
     sessionStorage.removeItem(STORAGE_KEY);
     setSession(null);
   };
 
   return (
-    <AuthContext.Provider value={{ session, loginWithToken, logout }}>
+    <AuthContext.Provider value={{ session, loginWithToken, loginWithSession, logout }}>
       {children}
     </AuthContext.Provider>
   );

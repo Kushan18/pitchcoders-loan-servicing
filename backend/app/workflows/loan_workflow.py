@@ -16,7 +16,7 @@ from backend.app.agents import (
     policy_agent,
     supervisor,
 )
-from backend.app.core.llm_client import get_llm_client
+from backend.app.core.llm_client import get_llm_client, validate_narrative_summary
 from backend.app.schemas.workflow_actions import ClarificationResponsePayload
 from backend.app.tools.approval_tool import (
     ALLOWED_LSA_ACTIONS,
@@ -326,6 +326,7 @@ class LoanWorkflowRunner:
                 "missing_information": missing,
                 "retry_count": retries_used,
                 "last_error": None,
+                "investigation_completed": True,
                 "completed_stages": completed,
             }
 
@@ -416,6 +417,24 @@ class LoanWorkflowRunner:
                     sig_params = inspect.signature(self._eligibility_fn).parameters
                     if "request_context" in sig_params:
                         kwargs["request_context"] = state.get("context")
+                    if "supplied_policy_evidence" in sig_params and state.get("policy_findings"):
+                        kwargs["supplied_policy_evidence"] = {
+                            "passages": list(state.get("policy_findings") or []),
+                            "no_evidence": False,
+                            "escalation_required": False,
+                        }
+                    if "supplied_investigation" in sig_params and (
+                        bool(state.get("investigation_completed")) or "account_investigation" in completed
+                    ):
+                        kwargs["supplied_investigation"] = {
+                            "request_type": request_type,
+                            "customer_id": customer_id,
+                            "loan_id": loan_id,
+                            "customer_profile": state.get("customer_profile"),
+                            "loan_details": state.get("loan_details"),
+                            "payment_history": state.get("payment_history") or [],
+                            "missing_information": state.get("missing_information") or [],
+                        }
                 except (TypeError, ValueError):
                     pass
                 if supplied_loan is not None:
@@ -541,12 +560,13 @@ class LoanWorkflowRunner:
                         f"eligibility_status={elig_status}, recommendation={recommendation}, "
                         f"citations={citations_str}."
                     )
-                    ai_summary = client.generate(
+                    raw_summary = client.generate(
                         prompt_text,
                         system="You are an assistant summarizing verified loan servicing evidence. Never approve or reject.",
                         timeout=2.0,
                     )
-                    ai_summary_status = "generated"
+                    ai_summary = validate_narrative_summary(raw_summary)
+                    ai_summary_status = "generated" if ai_summary else "rejected_by_guardrail"
                 except Exception as exc:
                     ai_summary = None
                     ai_summary_status = f"gateway_unavailable ({type(exc).__name__})"
@@ -567,9 +587,11 @@ class LoanWorkflowRunner:
                         "page": p.get("page"),
                         "distance": p.get("distance"),
                         "excerpt": (p.get("text") or "")[:240],
+                        "is_fictional_demo_policy": True,
                     }
                     for p in policy_findings
                 ],
+                "policy_disclaimer": "Policy citations originate from fictional demonstration PDFs and do not represent actual banking regulations.",
                 "unknown_information": {
                     "unknown_conditions": [c.get("rule") for c in (state.get("unknown_conditions") or [])],
                     "missing_information": missing,
@@ -754,7 +776,8 @@ class LoanWorkflowRunner:
             if decision == "escalate":
                 if not feedback:
                     raise InvalidApprovalActionError("Escalation reason is required")
-                return {"escalation_required": True, "feedback": feedback, "decision": "escalate"}
+                # Escalation is NOT a final decision — keep decision=None so UIs never show it as final.
+                return {"escalation_required": True, "feedback": feedback, "decision": None}
             if decision == "clarify":
                 prompt = str(payload.get("clarification_prompt") or feedback).strip()
                 if not prompt:
@@ -966,6 +989,12 @@ class LoanWorkflowRunner:
             from backend.app.workflows.persistence import ConcurrencyConflictError
             raise ConcurrencyConflictError(f"Expected version {ver}, got {record['version']}")
 
+        config = {"configurable": {"thread_id": request_id}}
+        with get_sqlite_saver(self.db_path) as saver:
+            compiled = self._build_graph(saver)
+            result = compiled.invoke(Command(resume=clean_response), config=config)
+
+        updated = self._sync_after_graph(request_id, ver, result)
         self.store.answer_clarification(request_id, clean_response)
         self._record_stage_audit(
             request_id,
@@ -974,16 +1003,9 @@ class LoanWorkflowRunner:
             actor_role="customer",
             from_status=StateStatus.AWAITING_INFO.value,
             to_status=StateStatus.UNDER_INVESTIGATION.value,
-            summary="Customer submitted clarification; resuming workflow investigation.",
+            summary="Customer submitted clarification; resumed workflow investigation.",
             payload={"response": clean_response},
         )
-
-        config = {"configurable": {"thread_id": request_id}}
-        with get_sqlite_saver(self.db_path) as saver:
-            compiled = self._build_graph(saver)
-            result = compiled.invoke(Command(resume=clean_response), config=config)
-
-        updated = self._sync_after_graph(request_id, ver, result)
         self.store.record_notification(
             request_id=request_id,
             customer_id=updated["customer_id"],

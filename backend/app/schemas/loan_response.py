@@ -93,6 +93,12 @@ class LoanResponse(BaseModel):
     clarification_prompt: Optional[str] = Field(None, description="Pending clarification prompt for customer")
     decision: Optional[str] = Field(None, description="Final human decision (approved / rejected)")
     feedback: Optional[str] = Field(None, description="Employee decision feedback")
+    decided_by: Optional[str] = Field(None, description="Employee actor ID who recorded final decision")
+    decided_at: Optional[str] = Field(None, description="ISO timestamp of final employee decision")
+    lsa_review: Optional[Dict[str, Any]] = Field(
+        None,
+        description="Stage 1 LSA review summary (employee-only; redacted from customer responses)",
+    )
     version: Optional[int] = Field(None, description="Optimistic concurrency version")
     updated_at: Optional[datetime] = Field(None, description="Last workflow update timestamp")
     

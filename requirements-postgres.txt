@@ -1,0 +1,6 @@
+# Optional production PostgreSQL & LangGraph Postgres checkpointer dependencies.
+# Install alongside requirements.txt when deploying with PostgreSQL 16+.
+psycopg[binary]>=3.2.0
+SQLAlchemy>=2.0.36
+alembic>=1.14.0
+langgraph-checkpoint-postgres>=2.0.0

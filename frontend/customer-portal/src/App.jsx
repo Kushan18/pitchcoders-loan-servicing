@@ -22,7 +22,7 @@ const PAGE_TITLES = {
 };
 
 function CustomerPortalShell() {
-  const { session, loginWithToken, logout } = useAuth();
+  const { session, loginWithToken, loginWithSession, logout } = useAuth();
   const [authBanner, setAuthBanner] = useState("");
   const [activePage, setActivePage] = useState("overview");
   const [selectedRequestType, setSelectedRequestType] = useState("loan_modification");
@@ -67,6 +67,11 @@ function CustomerPortalShell() {
           setAuthBanner("");
           resetPortalNavigation();
           loginWithToken(tok);
+        }}
+        onPasswordLogin={(resp) => {
+          setAuthBanner("");
+          resetPortalNavigation();
+          loginWithSession(resp);
         }}
       />
     );
@@ -140,6 +145,7 @@ function CustomerPortalShell() {
               requestId={selectedRequestId}
               onBack={() => setActivePage("requests")}
               onUpdated={refresh}
+              onUnauthorized={handleUnauthorized}
             />
           )}
           {activePage === "notifications" && (

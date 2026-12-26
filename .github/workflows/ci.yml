@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    env:
+      APP_ENV: development
+      AUTH_SECRET_KEY: ci-ephemeral-non-production-test-secret-key
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install backend dependencies
+        run: pip install -r requirements.txt
+      - name: Index fictional demo policy PDFs into ChromaDB
+        run: python -c "from backend.app.rag.vector_store import index_policy_documents; index_policy_documents()"
+      - name: Run full backend & production-readiness test suite
+        run: |
+          python -m unittest \
+            backend.tests.test_csv_validation \
+            backend.tests.test_csv_integration \
+            backend.tests.test_e2e_workflows \
+            backend.tests.test_subgroup4a_persistence \
+            backend.tests.test_subgroup4b_workflow \
+            backend.tests.test_subgroup4c_api_auth \
+            backend.tests.test_final_verification \
+            backend.tests.test_production_readiness -v
+
+  frontend-customer-portal:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend/customer-portal
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/customer-portal/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  frontend-employee-dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend/employee-dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/employee-dashboard/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build

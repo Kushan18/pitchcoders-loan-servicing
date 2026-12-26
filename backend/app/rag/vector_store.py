@@ -48,20 +48,36 @@ def _get_embedding_function() -> ONNXMiniLM_L6_V2:
     return _EMBEDDING_FUNCTION
 
 
-def _get_client() -> chromadb.ClientAPI:
-    """Create or reuse a PersistentClient backed by the project-root ./chroma_db directory."""
-    db_path = get_chroma_db_path()
-    db_path.mkdir(parents=True, exist_ok=True)
-    cached = _CLIENT_CACHE.get(db_path)
+def _get_client(db_path: Optional[Path] = None) -> chromadb.ClientAPI:
+    """Create or reuse a PersistentClient backed by the configured or overridden ChromaDB path."""
+    target = Path(db_path).resolve() if db_path else get_chroma_db_path()
+    target.mkdir(parents=True, exist_ok=True)
+    cached = _CLIENT_CACHE.get(target)
     if cached is not None:
         return cached
-    client = chromadb.PersistentClient(path=str(db_path))
-    _CLIENT_CACHE[db_path] = client
+    client = chromadb.PersistentClient(path=str(target))
+    _CLIENT_CACHE[target] = client
     return client
 
 
-def _get_collection(client: Optional[chromadb.ClientAPI] = None) -> "chromadb.Collection":
-    active_client = client or _get_client()
+def release_cached_client(db_path: Path) -> None:
+    """Drop a cached PersistentClient reference so Windows file handles can be closed."""
+    target = Path(db_path).resolve()
+    client = _CLIENT_CACHE.pop(target, None)
+    if client is not None:
+        system = getattr(client, "_system", None)
+        if system is not None and hasattr(system, "stop"):
+            try:
+                system.stop()
+            except Exception:
+                pass
+
+
+def _get_collection(
+    client: Optional[chromadb.ClientAPI] = None,
+    db_path: Optional[Path] = None,
+) -> "chromadb.Collection":
+    active_client = client or _get_client(db_path=db_path)
     return active_client.get_or_create_collection(
         name=POLICY_CHUNK_COLLECTION,
         embedding_function=_get_embedding_function(),
@@ -87,9 +103,30 @@ def _chunk_id(filename: str, page: int, chunk_index: int) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
 
-def index_policy_policies(policies_dir: Optional[Path] = None) -> Dict[str, int]:
-    """Load, chunk per-page, embed, and idempotently upsert all policy PDFs."""
-    collection = _get_collection()
+def _file_sha256(path: Path) -> str:
+    if not path.exists():
+        return ""
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(65536), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+class RAGRetrievalError(RuntimeError):
+    """Raised when the vector store cannot be queried due to infrastructure failure."""
+
+
+def index_policy_policies(
+    policies_dir: Optional[Path] = None,
+    doc_version: str = "demo-v1",
+    db_path: Optional[Path] = None,
+) -> Dict[str, int]:
+    """Load, chunk per-page, embed, and idempotently upsert all fictional demo policy PDFs.
+
+    Removes stale chunks belonging to the same filename if a policy shrinks or changes.
+    """
+    collection = _get_collection(db_path=db_path)
     indexed_counts: Dict[str, int] = {}
     target_dir = Path(policies_dir) if policies_dir else DEFAULT_POLICIES_DIR
     if not target_dir.is_absolute():
@@ -112,6 +149,7 @@ def index_policy_policies(policies_dir: Optional[Path] = None) -> Dict[str, int]
             indexed_counts[filename] = 0
             continue
 
+        content_hash = _file_sha256(target_dir / filename)
         ids: List[str] = []
         metadatas: List[Dict[str, Any]] = []
         documents: List[str] = []
@@ -133,12 +171,26 @@ def index_policy_policies(policies_dir: Optional[Path] = None) -> Dict[str, int]
                     "char_start": chunk["char_start"],
                     "char_end": chunk["char_end"],
                     "paragraphs": chunk["paragraphs"],
+                    "doc_version": doc_version,
+                    "content_hash": content_hash[:16],
+                    "is_fictional_demo": True,
+                    "source_type": "fictional_demo_policy",
                 })
                 documents.append(chunk["text"])
 
         if not documents:
             indexed_counts[filename] = 0
             continue
+
+        # Remove stale chunks for this filename that no longer correspond to current PDF pages
+        try:
+            existing = collection.get(where={"filename": filename})
+            existing_ids = set(existing.get("ids") or [])
+            stale_ids = list(existing_ids - set(ids))
+            if stale_ids:
+                collection.delete(ids=stale_ids)
+        except Exception as exc:
+            print(f"[index] Warning: could not prune stale chunks for {filename}: {type(exc).__name__}")
 
         embeddings = _embed_texts(documents)
         collection.upsert(
@@ -153,16 +205,20 @@ def index_policy_policies(policies_dir: Optional[Path] = None) -> Dict[str, int]
     return indexed_counts
 
 
+index_policy_documents = index_policy_policies
+
+
 def search_policies(
     query: str,
     n_results: int = 4,
     where: Optional[Dict[str, Any]] = None,
+    db_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Search persistent policy chunks using the shared ONNX MiniLM embedding model."""
     if not query or not query.strip():
         return {"results": [], "no_evidence": True, "query": query}
 
-    collection = _get_collection()
+    collection = _get_collection(db_path=db_path)
     count = collection.count()
     if count == 0:
         return {"results": [], "no_evidence": True, "query": query}
@@ -213,14 +269,15 @@ def search_policies(
     }
 
 
-def get_chunk_stats() -> Dict[str, Any]:
-    collection = _get_collection()
+def get_chunk_stats(db_path: Optional[Path] = None) -> Dict[str, Any]:
+    resolved = Path(db_path).resolve() if db_path else get_chroma_db_path()
+    collection = _get_collection(db_path=resolved)
     count = collection.count()
     metadata = collection.metadata or {}
     return {
         "total_chunks": count,
         "collection_name": POLICY_CHUNK_COLLECTION,
-        "persistent_path": str(get_chroma_db_path()),
+        "persistent_path": str(resolved),
         "distance_metric": metadata.get("hnsw:space", "l2"),
     }
 

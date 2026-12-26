@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import threading
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -67,6 +68,7 @@ REQUIRED_HEADERS: Dict[str, List[str]] = {
 }
 
 _TABLE_CACHE: Dict[Path, Tuple[Tuple[float, ...], Dict[str, pd.DataFrame]]] = {}
+_CACHE_LOCK = threading.RLock()
 
 
 class CSVDataError(Exception):
@@ -74,7 +76,8 @@ class CSVDataError(Exception):
 
 
 def clear_csv_cache() -> None:
-    _TABLE_CACHE.clear()
+    with _CACHE_LOCK:
+        _TABLE_CACHE.clear()
 
 
 def _resolve_dir(csv_dir: Optional[Path] = None) -> Path:
@@ -142,16 +145,17 @@ def _load_raw_tables(csv_dir: Optional[Path] = None) -> Dict[str, pd.DataFrame]:
             raise CSVDataError(f"Required CSV dataset not found: {p}")
 
     mtimes = tuple(p.stat().st_mtime for p in paths)
-    cached = _TABLE_CACHE.get(base)
-    if cached is not None and cached[0] == mtimes:
-        return cached[1]
+    with _CACHE_LOCK:
+        cached = _TABLE_CACHE.get(base)
+        if cached is not None and cached[0] == mtimes:
+            return cached[1]
 
-    tables: Dict[str, pd.DataFrame] = {}
-    for fname in REQUIRED_HEADERS:
-        df = pd.read_csv(base / fname, dtype=str, keep_default_na=False)
-        tables[fname] = df
-    _TABLE_CACHE[base] = (mtimes, tables)
-    return tables
+        tables: Dict[str, pd.DataFrame] = {}
+        for fname in REQUIRED_HEADERS:
+            df = pd.read_csv(base / fname, dtype=str, keep_default_na=False)
+            tables[fname] = df
+        _TABLE_CACHE[base] = (mtimes, tables)
+        return tables
 
 
 def validate_csv_datasets(csv_dir: Optional[Path] = None) -> Dict[str, Any]:

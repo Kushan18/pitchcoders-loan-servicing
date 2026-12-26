@@ -661,11 +661,15 @@ def assess_eligibility(
     loan_id: Optional[str] = None,
     supplied_loan_data: Optional[Dict[str, Any]] = None,
     request_context: Optional[Dict[str, Any]] = None,
+    supplied_policy_evidence: Optional[Dict[str, Any]] = None,
+    supplied_investigation: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Assess eligibility using retrieved account data and cited fictional policy rules.
 
     Produces evidence-backed findings only; never approves or rejects requests.
     Missing values remain unknown (None), never silently converted to 0 or False.
+    When called by LangGraph, accepts ``supplied_policy_evidence`` and
+    ``supplied_investigation`` to avoid duplicate RAG and CSV lookups.
     """
     if request_type not in VALID_REQUEST_TYPES:
         return _build_result(
@@ -698,36 +702,42 @@ def assess_eligibility(
         "loan_modification": "Am I eligible for a loan modification? loan modification eligibility",
         "documents_needed": "What documents do I need to submit? document categories",
     }
-    try:
-        policy_evidence = policy_retrieve_policy(
-            query=query_map[request_type],
-            request_type=request_type,
-        )
-    except Exception as exc:
-        policy_evidence = {"passages": [], "no_evidence": True, "escalation_required": True}
-        missing.append(f"Policy retrieval failed: {type(exc).__name__}")
+    if supplied_policy_evidence is not None:
+        policy_evidence = supplied_policy_evidence
+    else:
+        try:
+            policy_evidence = policy_retrieve_policy(
+                query=query_map[request_type],
+                request_type=request_type,
+            )
+        except Exception as exc:
+            policy_evidence = {"passages": [], "no_evidence": True, "escalation_required": True}
+            missing.append(f"Policy retrieval failed: {type(exc).__name__}")
 
     policy_findings, policy_available = _extract_policy_findings(policy_evidence)
     if not policy_available:
         missing.append("Relevant policy evidence was not returned by policy retrieval; escalate for policy review.")
 
-    try:
-        if supplied_loan_data is not None:
-            investigation = investigate_request(
-                request_type=request_type,
-                customer_id=customer_id,
-                loan_id=loan_id,
-                supplied_loan_data=supplied_loan_data,
-            )
-        else:
-            investigation = investigate_request(
-                request_type=request_type,
-                customer_id=customer_id,
-                loan_id=loan_id,
-            )
-    except Exception as exc:
-        investigation = {}
-        missing.append(f"Account investigation failed: {type(exc).__name__}")
+    if isinstance(supplied_investigation, dict):
+        investigation = supplied_investigation
+    else:
+        try:
+            if supplied_loan_data is not None:
+                investigation = investigate_request(
+                    request_type=request_type,
+                    customer_id=customer_id,
+                    loan_id=loan_id,
+                    supplied_loan_data=supplied_loan_data,
+                )
+            else:
+                investigation = investigate_request(
+                    request_type=request_type,
+                    customer_id=customer_id,
+                    loan_id=loan_id,
+                )
+        except Exception as exc:
+            investigation = {}
+            missing.append(f"Account investigation failed: {type(exc).__name__}")
 
     if not isinstance(investigation, dict):
         investigation = {}

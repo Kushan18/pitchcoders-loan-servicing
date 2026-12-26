@@ -11,9 +11,11 @@ import {
   isFinalizedStatus,
 } from "../utils/formatters";
 
-export function InvestigationDetailPage({ session, requestId, onBack, onActionCompleted }) {
+export function InvestigationDetailPage({ session, requestId, onBack, onActionCompleted, onUnauthorized }) {
   const [detail, setDetail] = useState(null);
   const [audit, setAudit] = useState([]);
+  const [uploadedDocs, setUploadedDocs] = useState([]);
+  const [docNotes, setDocNotes] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [actionMsg, setActionMsg] = useState("");
@@ -45,15 +47,21 @@ export function InvestigationDetailPage({ session, requestId, onBack, onActionCo
     setLoading(true);
     setError("");
     try {
-      const [reqData, auditData] = await Promise.all([
+      const [reqData, auditData, docsData] = await Promise.all([
         employeeApi.getRequestDetail(session.token, requestId, controller.signal),
         employeeApi.getAuditHistory(session.token, requestId, controller.signal),
+        employeeApi.listDocuments(session.token, { request_id: requestId }, controller.signal).catch(() => []),
       ]);
       if (seq !== detailSeqRef.current) return;
       setDetail(reqData);
       setAudit(Array.isArray(auditData) ? auditData : []);
+      setUploadedDocs(Array.isArray(docsData) ? docsData : []);
     } catch (err) {
       if (err.name === "AbortError" || seq !== detailSeqRef.current) return;
+      if (err.status === 401 && typeof onUnauthorized === "function") {
+        onUnauthorized(err.message);
+        return;
+      }
       setError(err.message || "Unable to load investigation details.");
     } finally {
       if (activeAbortRef.current === controller) {
@@ -63,7 +71,7 @@ export function InvestigationDetailPage({ session, requestId, onBack, onActionCo
         setLoading(false);
       }
     }
-  }, [session?.token, requestId]);
+  }, [session?.token, requestId, onUnauthorized]);
 
   useEffect(() => {
     setDetail(null);
@@ -117,6 +125,10 @@ export function InvestigationDetailPage({ session, requestId, onBack, onActionCo
       setError("Feedback is mandatory when rejecting a loan servicing request.");
       return;
     }
+    if (rmDecision === "escalate" && !rmFeedback.trim()) {
+      setError("Escalation justification is required in feedback.");
+      return;
+    }
     if (rmDecision === "clarify" && !rmClarPrompt.trim()) {
       setError("Clarification prompt is required when requesting customer clarification.");
       return;
@@ -137,9 +149,56 @@ export function InvestigationDetailPage({ session, requestId, onBack, onActionCo
       setAudit(Array.isArray(auditData) ? auditData : []);
       if (typeof onActionCompleted === "function") await onActionCompleted();
     } catch (err) {
+      if (err.status === 401 && typeof onUnauthorized === "function") {
+        onUnauthorized(err.message);
+        return;
+      }
       setError(err.message || "RM decision submission failed.");
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleVerifyDocument = async (documentId, targetStatus) => {
+    setError("");
+    setActionMsg("");
+    const notes = (docNotes[documentId] || "").trim();
+    if (targetStatus === "rejected" && !notes) {
+      setError("Verification notes are required when rejecting an uploaded document.");
+      return;
+    }
+    try {
+      const updated = await employeeApi.verifyDocument(session.token, documentId, {
+        status: targetStatus,
+        notes,
+      });
+      setUploadedDocs((prev) => prev.map((d) => (d.document_id === documentId ? updated : d)));
+      setActionMsg(`Document ${documentId} marked '${targetStatus}'.`);
+      const auditData = await employeeApi.getAuditHistory(session.token, requestId);
+      setAudit(Array.isArray(auditData) ? auditData : []);
+    } catch (err) {
+      if (err.status === 401 && typeof onUnauthorized === "function") {
+        onUnauthorized(err.message);
+        return;
+      }
+      setError(err.message || "Document verification failed.");
+    }
+  };
+
+  const handleDownloadDocument = async (doc) => {
+    setError("");
+    try {
+      const blob = await employeeApi.downloadDocumentBlob(session.token, doc.document_id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = doc.original_filename || doc.document_id;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err.message || "Could not download document.");
     }
   };
 
@@ -294,6 +353,13 @@ export function InvestigationDetailPage({ session, requestId, onBack, onActionCo
               {detail.lsa_review_completed ? (
                 <div className="alert alert-success">
                   Mandatory LSA review is complete. Forwarded to Relationship Manager for final decision.
+                  {detail.lsa_review && (
+                    <div style={{ marginTop: 6, fontSize: 12.5 }}>
+                      Reviewed by <strong>{detail.lsa_review.reviewer_id}</strong> ({detail.lsa_review.action})
+                      {detail.lsa_review.reviewed_at ? ` at ${formatDateTime(detail.lsa_review.reviewed_at)}` : ""}
+                      {detail.lsa_review.notes ? ` · Notes: ${detail.lsa_review.notes}` : ""}
+                    </div>
+                  )}
                 </div>
               ) : session?.role !== "loan_servicing_agent" ? (
                 <div className="alert alert-info">
@@ -360,6 +426,13 @@ export function InvestigationDetailPage({ session, requestId, onBack, onActionCo
                 </div>
               ) : (
                 <form onSubmit={handleRmSubmit} className="stack-md">
+                  {detail.lsa_review?.reviewer_id &&
+                    session?.actorId &&
+                    detail.lsa_review.reviewer_id.toLowerCase() === session.actorId.toLowerCase() && (
+                      <div className="alert alert-danger">
+                        <strong>Separation of Duty Warning:</strong> You completed Stage 1 LSA review on this case. Server policy blocks the same employee from issuing the final RM approval/rejection.
+                      </div>
+                    )}
                   <div className="field">
                     <label htmlFor="rm-decision">RM Decision</label>
                     <select
@@ -546,7 +619,9 @@ export function InvestigationDetailPage({ session, requestId, onBack, onActionCo
         </section>
 
         <section className="card">
-          <h3 className="card-title" style={{ marginBottom: 10 }}>Policy RAG Citations ({policyFindings.length})</h3>
+          <h3 className="card-title" style={{ marginBottom: 10 }}>
+            Policy RAG Citations ({policyFindings.length}) — Fictional Demo Policies
+          </h3>
           {policyFindings.length === 0 ? (
             <div className="alert alert-warning">No policy passages passed retrieval threshold.</div>
           ) : (
@@ -628,6 +703,97 @@ export function InvestigationDetailPage({ session, requestId, onBack, onActionCo
                     </td>
                     <td>{d.document_id || "—"}</td>
                     <td style={{ fontSize: 12.5, color: "var(--slate-600)" }}>{d.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {uploadedDocs.length > 0 && (
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h3 className="card-title">Customer Uploaded Documents ({uploadedDocs.length})</h3>
+              <p className="card-subtitle">
+                Uploaded files start as <strong>Pending</strong>. Verify or reject with audit-logged rationale.
+              </p>
+            </div>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Document ID</th>
+                  <th>Category / File</th>
+                  <th>Status</th>
+                  <th>Notes & Verification Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {uploadedDocs.map((ud) => (
+                  <tr key={ud.document_id}>
+                    <td><code>{ud.document_id}</code></td>
+                    <td>
+                      <div style={{ fontWeight: 600 }}>{ud.document_category}</div>
+                      <div style={{ fontSize: 12, color: "var(--slate-500)" }}>
+                        {ud.original_filename} ({Math.max(1, Math.round(ud.file_size_bytes / 1024))} KB)
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ marginTop: 6, padding: "4px 8px", fontSize: 12 }}
+                        onClick={() => handleDownloadDocument(ud)}
+                      >
+                        Download
+                      </button>
+                    </td>
+                    <td>
+                      <StatusBadge status={ud.verification_status} />
+                      {ud.verified_by && (
+                        <div style={{ fontSize: 11.5, color: "var(--slate-500)", marginTop: 4 }}>
+                          by {ud.verified_by}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <input
+                        className="input"
+                        style={{ marginBottom: 6, fontSize: 12.5 }}
+                        placeholder="Verification notes (required for reject)"
+                        value={docNotes[ud.document_id] ?? ud.verification_notes ?? ""}
+                        onChange={(e) =>
+                          setDocNotes((prev) => ({ ...prev, [ud.document_id]: e.target.value }))
+                        }
+                      />
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ padding: "4px 10px", fontSize: 12 }}
+                          onClick={() => handleVerifyDocument(ud.document_id, "verified")}
+                        >
+                          Verify
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger"
+                          style={{ padding: "4px 10px", fontSize: 12 }}
+                          onClick={() => handleVerifyDocument(ud.document_id, "rejected")}
+                        >
+                          Reject
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ padding: "4px 10px", fontSize: 12 }}
+                          onClick={() => handleVerifyDocument(ud.document_id, "expired")}
+                        >
+                          Mark Expired
+                        </button>
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>

@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
+import { employeeApi } from "../services/apiClient";
 import { isTokenExpired, parseEmployeeToken } from "../utils/tokenAuth";
 
 const STORAGE_KEY = "pitchcoders_employee_auth_v1";
@@ -47,13 +48,38 @@ export function AuthProvider({ children }) {
     return parsed;
   };
 
+  const loginWithSession = (tokenResponse) => {
+    if (!tokenResponse?.access_token) {
+      throw new Error("Login response did not include an access token.");
+    }
+    const parsed = parseEmployeeToken(tokenResponse.access_token);
+    if (!ALLOWED_EMPLOYEE_ROLES.has(parsed.role)) {
+      throw new Error(
+        `This dashboard requires an employee role ('loan_servicing_agent' or 'relationship_manager'), got '${parsed.role || "unknown"}'.`
+      );
+    }
+    const enriched = {
+      ...parsed,
+      refreshToken: tokenResponse.refresh_token || null,
+      displayName: tokenResponse.user?.display_name || parsed.actorId,
+      username: tokenResponse.user?.username || parsed.actorId,
+    };
+    setSession(enriched);
+    return enriched;
+  };
+
   const logout = () => {
+    const activeToken = session?.token;
+    const activeRefresh = session?.refreshToken || null;
+    if (activeToken) {
+      employeeApi.logout(activeToken, activeRefresh).catch(() => {});
+    }
     sessionStorage.removeItem(STORAGE_KEY);
     setSession(null);
   };
 
   return (
-    <AuthContext.Provider value={{ session, loginWithToken, logout }}>
+    <AuthContext.Provider value={{ session, loginWithToken, loginWithSession, logout }}>
       {children}
     </AuthContext.Provider>
   );

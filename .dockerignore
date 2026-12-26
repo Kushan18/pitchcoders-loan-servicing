@@ -1,0 +1,14 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.git/
+node_modules/
+dist/
+.vite/
+backend/data/backups/
+backend/data/uploads/
+backend/data/workflow/*.db*
+chroma/
+memory/
+eligibility_document_agent_replacement (1).py

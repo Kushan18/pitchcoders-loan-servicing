@@ -5,13 +5,15 @@ import json
 import sqlite3
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from decimal import Decimal
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite import SqliteSaver
 
+from backend.app.core.config import get_workflow_db_path
 from backend.app.workflows.state import (
     ReviewStage,
     StateStatus,
@@ -23,6 +25,7 @@ from backend.app.workflows.state import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_WORKFLOW_DB_PATH = PROJECT_ROOT / "backend" / "data" / "workflow" / "loan_servicing.db"
+CURRENT_SCHEMA_VERSION = 2
 
 
 class PersistenceError(Exception):
@@ -48,6 +51,10 @@ def _utc_now_iso() -> str:
 def _json_default(obj: Any) -> Any:
     if isinstance(obj, datetime):
         return obj.isoformat()
+    if isinstance(obj, date):
+        return obj.isoformat()
+    if isinstance(obj, Decimal):
+        return str(obj)
     if isinstance(obj, StateStatus):
         return obj.value
     if isinstance(obj, ReviewStage):
@@ -80,9 +87,13 @@ def _deserialize_row_state(state_json: str, status_str: str, version: int) -> Di
     return state
 
 
+def _resolve_db_path(db_path: Optional[Path] = None) -> Path:
+    return Path(db_path) if db_path else get_workflow_db_path()
+
+
 def get_connection(db_path: Optional[Path] = None) -> sqlite3.Connection:
     """Open a SQLite connection configured for multi-process WAL concurrency."""
-    target = Path(db_path) if db_path else DEFAULT_WORKFLOW_DB_PATH
+    target = _resolve_db_path(db_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(
         str(target),
@@ -116,99 +127,299 @@ def get_sqlite_saver(db_path: Optional[Path] = None) -> Iterator[SqliteSaver]:
         conn.close()
 
 
-def init_db(db_path: Optional[Path] = None) -> Path:
-    """Initialize workflow tables, indexes, and append-only audit triggers."""
-    target = Path(db_path) if db_path else DEFAULT_WORKFLOW_DB_PATH
+def _create_pre_migration_backup(db_path: Path) -> Optional[Path]:
+    """Create an integrity-verified online SQLite backup before applying pending migrations."""
+    if not db_path.exists() or db_path.stat().st_size == 0:
+        return None
+    backup_dir = db_path.parent / "pre_migration_backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+    backup_path = backup_dir / f"{db_path.stem}_pre_migration_{ts}.db"
+
+    src_conn = sqlite3.connect(str(db_path))
+    dst_conn = sqlite3.connect(str(backup_path))
+    try:
+        with dst_conn:
+            src_conn.backup(dst_conn)
+        check = dst_conn.execute("PRAGMA integrity_check;").fetchone()
+        if not check or check[0] != "ok":
+            raise PersistenceError(f"Pre-migration backup integrity check failed: {check}")
+    finally:
+        dst_conn.close()
+        src_conn.close()
+    return backup_path
+
+
+_MIGRATION_V1_SQL = """
+CREATE TABLE IF NOT EXISTS requests (
+    request_id TEXT PRIMARY KEY,
+    customer_id TEXT NOT NULL,
+    loan_id TEXT,
+    request_type TEXT NOT NULL,
+    status TEXT NOT NULL,
+    review_stage TEXT NOT NULL DEFAULT 'not_started',
+    lsa_review_completed INTEGER NOT NULL DEFAULT 0,
+    escalation_required INTEGER NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL DEFAULT 1,
+    state_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_requests_customer ON requests(customer_id);
+CREATE INDEX IF NOT EXISTS idx_requests_status ON requests(status);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+    event_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL REFERENCES requests(request_id),
+    sequence_no INTEGER NOT NULL,
+    timestamp TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    actor_role TEXT NOT NULL,
+    from_status TEXT,
+    to_status TEXT,
+    idempotency_key TEXT,
+    summary TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    UNIQUE(request_id, sequence_no)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_req_idem
+    ON audit_events(request_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+
+CREATE TRIGGER IF NOT EXISTS prevent_audit_events_update
+BEFORE UPDATE ON audit_events
+BEGIN
+    SELECT RAISE(ABORT, 'audit_events are append-only and cannot be updated');
+END;
+
+CREATE TRIGGER IF NOT EXISTS prevent_audit_events_delete
+BEFORE DELETE ON audit_events
+BEGIN
+    SELECT RAISE(ABORT, 'audit_events are append-only and cannot be deleted');
+END;
+
+CREATE TABLE IF NOT EXISTS clarifications (
+    clarification_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL REFERENCES requests(request_id),
+    requested_by TEXT NOT NULL,
+    requested_role TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    missing_fields_json TEXT NOT NULL,
+    response_json TEXT,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    answered_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+    notification_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL REFERENCES requests(request_id),
+    customer_id TEXT NOT NULL,
+    status_at_notification TEXT NOT NULL,
+    message TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    read_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    idempotency_key TEXT PRIMARY KEY,
+    customer_id TEXT NOT NULL,
+    request_type TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    request_id TEXT NOT NULL REFERENCES requests(request_id),
+    created_at TEXT NOT NULL
+);
+"""
+
+_MIGRATION_V2_SQL = """
+CREATE INDEX IF NOT EXISTS idx_requests_review_stage ON requests(review_stage);
+CREATE INDEX IF NOT EXISTS idx_requests_type ON requests(request_type);
+CREATE INDEX IF NOT EXISTS idx_requests_created_at ON requests(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_requests_escalation ON requests(escalation_required);
+CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_events(actor_id, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_clarifications_req_status ON clarifications(request_id, status);
+CREATE INDEX IF NOT EXISTS idx_notifications_request ON notifications(request_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_notifications_customer ON notifications(customer_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS users (
+    user_id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL,
+    customer_id TEXT,
+    display_name TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    is_demo_account INTEGER NOT NULL DEFAULT 0,
+    failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
+CREATE INDEX IF NOT EXISTS idx_users_customer_id ON users(customer_id);
+
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+    jti TEXT PRIMARY KEY,
+    actor_id TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    revoked_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_revoked_tokens_exp ON revoked_tokens(expires_at);
+
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+    token_hash TEXT PRIMARY KEY,
+    jti TEXT NOT NULL UNIQUE,
+    actor_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    customer_id TEXT,
+    env TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_refresh_tokens_actor ON refresh_tokens(actor_id);
+
+CREATE TABLE IF NOT EXISTS uploaded_documents (
+    document_id TEXT PRIMARY KEY,
+    customer_id TEXT NOT NULL,
+    loan_id TEXT,
+    request_id TEXT,
+    document_category TEXT NOT NULL,
+    original_filename TEXT NOT NULL,
+    stored_filename TEXT NOT NULL,
+    storage_provider TEXT NOT NULL DEFAULT 'local',
+    storage_key TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    file_size_bytes INTEGER NOT NULL,
+    sha256_hash TEXT NOT NULL,
+    verification_status TEXT NOT NULL DEFAULT 'pending',
+    uploaded_by TEXT NOT NULL,
+    uploaded_role TEXT NOT NULL,
+    verified_by TEXT,
+    verified_at TEXT,
+    verification_notes TEXT,
+    expiry_date TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_uploaded_docs_customer ON uploaded_documents(customer_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_uploaded_docs_loan ON uploaded_documents(loan_id);
+CREATE INDEX IF NOT EXISTS idx_uploaded_docs_request ON uploaded_documents(request_id);
+CREATE INDEX IF NOT EXISTS idx_uploaded_docs_status ON uploaded_documents(verification_status);
+"""
+
+MIGRATIONS: List[Tuple[int, str, str]] = [
+    (1, "001_initial_workflow_schema", _MIGRATION_V1_SQL),
+    (2, "002_auth_sessions_and_document_uploads", _MIGRATION_V2_SQL),
+]
+
+
+def _run_sql_statements_in_tx(conn: sqlite3.Connection, sql_script: str) -> None:
+    """Execute SQL statements sequentially inside an active transaction without auto-commit.
+
+    Handles both multi-line triggers (BEGIN ... END;) and single-line semicolon-separated
+    statements while preserving BEGIN IMMEDIATE / ROLLBACK atomicity.
+    """
+    buffer = ""
+    for line in sql_script.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("--"):
+            continue
+        # Handle single-line multi-statement lines safely outside trigger blocks
+        if not buffer and ";" in line and "BEGIN" not in line.upper():
+            for chunk in line.split(";"):
+                stmt = chunk.strip()
+                if stmt:
+                    conn.execute(stmt)
+            continue
+        buffer += line + "\n"
+        if sqlite3.complete_statement(buffer):
+            stmt = buffer.strip()
+            if stmt:
+                conn.execute(stmt)
+            buffer = ""
+    if buffer.strip():
+        conn.execute(buffer.strip())
+
+
+def apply_migrations(
+    db_path: Optional[Path] = None,
+    *,
+    migrations: Optional[List[Tuple[int, str, str]]] = None,
+    backup_before_migrate: bool = True,
+) -> Dict[str, Any]:
+    """Apply pending SQLite migrations in ascending order with backup & transactional rollback."""
+    target = _resolve_db_path(db_path)
+    migration_list = sorted(migrations if migrations is not None else MIGRATIONS, key=lambda item: item[0])
     conn = get_connection(target)
     try:
-        conn.executescript(
+        conn.execute(
             """
-            CREATE TABLE IF NOT EXISTS requests (
-                request_id TEXT PRIMARY KEY,
-                customer_id TEXT NOT NULL,
-                loan_id TEXT,
-                request_type TEXT NOT NULL,
-                status TEXT NOT NULL,
-                review_stage TEXT NOT NULL DEFAULT 'not_started',
-                lsa_review_completed INTEGER NOT NULL DEFAULT 0,
-                escalation_required INTEGER NOT NULL DEFAULT 0,
-                version INTEGER NOT NULL DEFAULT 1,
-                state_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_requests_customer ON requests(customer_id);
-            CREATE INDEX IF NOT EXISTS idx_requests_status ON requests(status);
-
-            CREATE TABLE IF NOT EXISTS audit_events (
-                event_id TEXT PRIMARY KEY,
-                request_id TEXT NOT NULL REFERENCES requests(request_id),
-                sequence_no INTEGER NOT NULL,
-                timestamp TEXT NOT NULL,
-                event_type TEXT NOT NULL,
-                actor_id TEXT NOT NULL,
-                actor_role TEXT NOT NULL,
-                from_status TEXT,
-                to_status TEXT,
-                idempotency_key TEXT,
-                summary TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                UNIQUE(request_id, sequence_no)
-            );
-
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_req_idem
-                ON audit_events(request_id, idempotency_key)
-                WHERE idempotency_key IS NOT NULL;
-
-            CREATE TRIGGER IF NOT EXISTS prevent_audit_events_update
-            BEFORE UPDATE ON audit_events
-            BEGIN
-                SELECT RAISE(ABORT, 'audit_events are append-only and cannot be updated');
-            END;
-
-            CREATE TRIGGER IF NOT EXISTS prevent_audit_events_delete
-            BEFORE DELETE ON audit_events
-            BEGIN
-                SELECT RAISE(ABORT, 'audit_events are append-only and cannot be deleted');
-            END;
-
-            CREATE TABLE IF NOT EXISTS clarifications (
-                clarification_id TEXT PRIMARY KEY,
-                request_id TEXT NOT NULL REFERENCES requests(request_id),
-                requested_by TEXT NOT NULL,
-                requested_role TEXT NOT NULL,
-                prompt TEXT NOT NULL,
-                missing_fields_json TEXT NOT NULL,
-                response_json TEXT,
-                status TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                answered_at TEXT
-            );
-
-            CREATE TABLE IF NOT EXISTS notifications (
-                notification_id TEXT PRIMARY KEY,
-                request_id TEXT NOT NULL REFERENCES requests(request_id),
-                customer_id TEXT NOT NULL,
-                status_at_notification TEXT NOT NULL,
-                message TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                read_at TEXT
-            );
-
-            CREATE TABLE IF NOT EXISTS idempotency_keys (
-                idempotency_key TEXT PRIMARY KEY,
-                customer_id TEXT NOT NULL,
-                request_type TEXT NOT NULL,
-                payload_hash TEXT NOT NULL,
-                request_id TEXT NOT NULL REFERENCES requests(request_id),
-                created_at TEXT NOT NULL
-            );
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            )
             """
+        )
+        applied_rows = conn.execute("SELECT version FROM schema_migrations").fetchall()
+        applied_versions = {int(r["version"]) for r in applied_rows}
+        has_existing_tables = (
+            conn.execute(
+                "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type='table' AND name != 'schema_migrations'"
+            ).fetchone()["cnt"]
+            > 0
         )
     finally:
         conn.close()
 
+    pending = [m for m in migration_list if m[0] not in applied_versions]
+    backup_path: Optional[Path] = None
+    if pending and has_existing_tables and backup_before_migrate:
+        backup_path = _create_pre_migration_backup(target)
+
+    newly_applied: List[int] = []
+    if pending:
+        conn = get_connection(target)
+        try:
+            for version, name, sql_script in pending:
+                conn.execute("BEGIN IMMEDIATE;")
+                try:
+                    _run_sql_statements_in_tx(conn, sql_script)
+                    conn.execute(
+                        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+                        (version, name, _utc_now_iso()),
+                    )
+                    conn.execute("COMMIT;")
+                    newly_applied.append(version)
+                except Exception:
+                    try:
+                        conn.execute("ROLLBACK;")
+                    except sqlite3.Error:
+                        pass
+                    raise
+        finally:
+            conn.close()
+
+    return {
+        "db_path": str(target),
+        "applied": newly_applied,
+        "already_applied": sorted(applied_versions),
+        "backup_path": str(backup_path) if backup_path else None,
+    }
+
+
+def init_db(db_path: Optional[Path] = None) -> Path:
+    """Initialize workflow tables, indexes, append-only audit triggers, and ordered migrations."""
+    target = _resolve_db_path(db_path)
+    apply_migrations(target)
     with get_sqlite_saver(target):
         pass
     return target
@@ -218,8 +429,13 @@ class WorkflowStore:
     """Multi-process-safe SQLite store for requests, CAS state updates, audit, and notifications."""
 
     def __init__(self, db_path: Optional[Path] = None) -> None:
-        self.db_path = Path(db_path) if db_path else DEFAULT_WORKFLOW_DB_PATH
+        self.db_path = _resolve_db_path(db_path)
         init_db(self.db_path)
+
+    def get_schema_version(self) -> int:
+        with self._read_conn() as conn:
+            row = conn.execute("SELECT COALESCE(MAX(version), 0) AS ver FROM schema_migrations").fetchone()
+            return int(row["ver"]) if row else 0
 
     def check_health(self) -> bool:
         """Verify live SQLite connectivity and schema availability."""
@@ -434,13 +650,15 @@ class WorkflowStore:
                 raise RequestNotFoundError(f"Request {request_id} not found")
             return self._row_to_record(row)
 
-    def list_requests(
+    def _build_request_filters(
         self,
         customer_id: Optional[str] = None,
         status: Optional[str] = None,
         review_stage: Optional[str] = None,
         request_type: Optional[str] = None,
-    ) -> List[Dict[str, Any]]:
+        escalated_only: bool = False,
+        search: Optional[str] = None,
+    ) -> Tuple[str, List[Any]]:
         clauses: List[str] = []
         params: List[Any] = []
         if customer_id is not None:
@@ -455,11 +673,61 @@ class WorkflowStore:
         if request_type is not None:
             clauses.append("request_type = ?")
             params.append(request_type)
+        if escalated_only:
+            clauses.append("escalation_required = 1")
+        if search and search.strip():
+            like = f"%{search.strip()}%"
+            clauses.append(
+                "(request_id LIKE ? OR customer_id LIKE ? OR COALESCE(loan_id, '') LIKE ? OR request_type LIKE ?)"
+            )
+            params.extend([like, like, like, like])
+        where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        return where_sql, params
 
-        sql = "SELECT * FROM requests"
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created_at DESC"
+    def count_requests(
+        self,
+        customer_id: Optional[str] = None,
+        status: Optional[str] = None,
+        review_stage: Optional[str] = None,
+        request_type: Optional[str] = None,
+        escalated_only: bool = False,
+        search: Optional[str] = None,
+    ) -> int:
+        where_sql, params = self._build_request_filters(
+            customer_id=customer_id,
+            status=status,
+            review_stage=review_stage,
+            request_type=request_type,
+            escalated_only=escalated_only,
+            search=search,
+        )
+        with self._read_conn() as conn:
+            row = conn.execute(f"SELECT COUNT(*) AS cnt FROM requests{where_sql}", tuple(params)).fetchone()
+            return int(row["cnt"]) if row else 0
+
+    def list_requests(
+        self,
+        customer_id: Optional[str] = None,
+        status: Optional[str] = None,
+        review_stage: Optional[str] = None,
+        request_type: Optional[str] = None,
+        escalated_only: bool = False,
+        search: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        where_sql, params = self._build_request_filters(
+            customer_id=customer_id,
+            status=status,
+            review_stage=review_stage,
+            request_type=request_type,
+            escalated_only=escalated_only,
+            search=search,
+        )
+        sql = f"SELECT * FROM requests{where_sql} ORDER BY created_at DESC"
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([max(1, int(limit)), max(0, int(offset))])
 
         with self._read_conn() as conn:
             rows = conn.execute(sql, tuple(params)).fetchall()
@@ -699,3 +967,278 @@ class WorkflowStore:
                 (request_id,),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def get_notifications_for_requests(self, request_ids: Sequence[str]) -> List[Dict[str, Any]]:
+        """Batch fetch notifications for multiple requests to avoid N+1 SQLite queries."""
+        clean_ids = [rid for rid in request_ids if rid]
+        if not clean_ids:
+            return []
+        placeholders = ",".join("?" for _ in clean_ids)
+        with self._read_conn() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM notifications WHERE request_id IN ({placeholders}) ORDER BY created_at DESC",
+                tuple(clean_ids),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Users, token revocation, and refresh tokens (Phase 3)
+    # ------------------------------------------------------------------
+
+    def upsert_user(
+        self,
+        *,
+        user_id: str,
+        username: str,
+        password_hash: str,
+        role: str,
+        display_name: str,
+        customer_id: Optional[str] = None,
+        is_demo_account: bool = False,
+        is_active: bool = True,
+    ) -> Dict[str, Any]:
+        now_iso = _utc_now_iso()
+        uname = username.strip().lower()
+        with self._write_tx() as conn:
+            existing = conn.execute("SELECT user_id FROM users WHERE username = ?", (uname,)).fetchone()
+            if existing is None:
+                conn.execute(
+                    """
+                    INSERT INTO users (
+                        user_id, username, password_hash, role, customer_id,
+                        display_name, is_active, is_demo_account,
+                        failed_login_attempts, locked_until, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
+                    """,
+                    (
+                        user_id,
+                        uname,
+                        password_hash,
+                        role,
+                        customer_id,
+                        display_name,
+                        1 if is_active else 0,
+                        1 if is_demo_account else 0,
+                        now_iso,
+                        now_iso,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET password_hash = ?, role = ?, customer_id = ?, display_name = ?,
+                        is_active = ?, is_demo_account = ?, updated_at = ?
+                    WHERE username = ?
+                    """,
+                    (
+                        password_hash,
+                        role,
+                        customer_id,
+                        display_name,
+                        1 if is_active else 0,
+                        1 if is_demo_account else 0,
+                        now_iso,
+                        uname,
+                    ),
+                )
+            row = conn.execute("SELECT * FROM users WHERE username = ?", (uname,)).fetchone()
+            return dict(row)
+
+    def get_user_by_username(self, username: str) -> Optional[Dict[str, Any]]:
+        uname = username.strip().lower()
+        with self._read_conn() as conn:
+            row = conn.execute("SELECT * FROM users WHERE username = ?", (uname,)).fetchone()
+            return dict(row) if row else None
+
+    def get_user_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:
+        with self._read_conn() as conn:
+            row = conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            return dict(row) if row else None
+
+    def record_login_failure(self, username: str, max_attempts: int = 5, lockout_seconds: int = 300) -> None:
+        uname = username.strip().lower()
+        now = datetime.now(timezone.utc)
+        with self._write_tx() as conn:
+            row = conn.execute(
+                "SELECT failed_login_attempts FROM users WHERE username = ?",
+                (uname,),
+            ).fetchone()
+            if row is None:
+                return
+            attempts = int(row["failed_login_attempts"]) + 1
+            locked_until = None
+            if attempts >= max_attempts:
+                from datetime import timedelta
+
+                locked_until = (now + timedelta(seconds=lockout_seconds)).isoformat()
+            conn.execute(
+                "UPDATE users SET failed_login_attempts = ?, locked_until = ?, updated_at = ? WHERE username = ?",
+                (attempts, locked_until, now.isoformat(), uname),
+            )
+
+    def reset_login_failures(self, username: str) -> None:
+        uname = username.strip().lower()
+        with self._write_tx() as conn:
+            conn.execute(
+                "UPDATE users SET failed_login_attempts = 0, locked_until = NULL, updated_at = ? WHERE username = ?",
+                (_utc_now_iso(), uname),
+            )
+
+    def revoke_token(self, jti: str, actor_id: str, expires_at: int) -> None:
+        if not jti:
+            return
+        with self._write_tx() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO revoked_tokens (jti, actor_id, expires_at, revoked_at) VALUES (?, ?, ?, ?)",
+                (jti, actor_id, int(expires_at), _utc_now_iso()),
+            )
+
+    def is_token_revoked(self, jti: str) -> bool:
+        if not jti:
+            return False
+        with self._read_conn() as conn:
+            row = conn.execute("SELECT 1 FROM revoked_tokens WHERE jti = ?", (jti,)).fetchone()
+            return row is not None
+
+    def store_refresh_token(
+        self,
+        *,
+        token_hash: str,
+        jti: str,
+        actor_id: str,
+        role: str,
+        customer_id: Optional[str],
+        env: str,
+        expires_at: int,
+    ) -> None:
+        with self._write_tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO refresh_tokens (
+                    token_hash, jti, actor_id, role, customer_id, env, expires_at, revoked, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+                """,
+                (token_hash, jti, actor_id, role, customer_id, env, int(expires_at), _utc_now_iso()),
+            )
+
+    def consume_refresh_token(self, token_hash: str) -> Optional[Dict[str, Any]]:
+        """Atomically look up and revoke a refresh token for single-use rotation."""
+        with self._write_tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM refresh_tokens WHERE token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+            if row is None or int(row["revoked"]) == 1:
+                return None
+            conn.execute("UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?", (token_hash,))
+            return dict(row)
+
+    def revoke_refresh_token_by_hash(self, token_hash: str) -> None:
+        with self._write_tx() as conn:
+            conn.execute("UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?", (token_hash,))
+
+    # ------------------------------------------------------------------
+    # Uploaded documents metadata & verification workflow (Phase 5)
+    # ------------------------------------------------------------------
+
+    def create_uploaded_document(self, record: Dict[str, Any]) -> Dict[str, Any]:
+        now_iso = _utc_now_iso()
+        doc_id = record.get("document_id") or f"UPL-{uuid.uuid4().hex[:12].upper()}"
+        with self._write_tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO uploaded_documents (
+                    document_id, customer_id, loan_id, request_id, document_category,
+                    original_filename, stored_filename, storage_provider, storage_key,
+                    content_type, file_size_bytes, sha256_hash, verification_status,
+                    uploaded_by, uploaded_role, verified_by, verified_at,
+                    verification_notes, expiry_date, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)
+                """,
+                (
+                    doc_id,
+                    record["customer_id"],
+                    record.get("loan_id"),
+                    record.get("request_id"),
+                    record["document_category"],
+                    record["original_filename"],
+                    record["stored_filename"],
+                    record.get("storage_provider", "local"),
+                    record["storage_key"],
+                    record["content_type"],
+                    int(record["file_size_bytes"]),
+                    record["sha256_hash"],
+                    "pending",  # NEVER auto-verified on upload
+                    record["uploaded_by"],
+                    record["uploaded_role"],
+                    record.get("expiry_date"),
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            row = conn.execute("SELECT * FROM uploaded_documents WHERE document_id = ?", (doc_id,)).fetchone()
+            return dict(row)
+
+    def get_uploaded_document(self, document_id: str) -> Optional[Dict[str, Any]]:
+        with self._read_conn() as conn:
+            row = conn.execute("SELECT * FROM uploaded_documents WHERE document_id = ?", (document_id,)).fetchone()
+            return dict(row) if row else None
+
+    def list_uploaded_documents(
+        self,
+        *,
+        customer_id: Optional[str] = None,
+        loan_id: Optional[str] = None,
+        request_id: Optional[str] = None,
+        verification_status: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if customer_id:
+            clauses.append("customer_id = ?")
+            params.append(customer_id)
+        if loan_id:
+            clauses.append("loan_id = ?")
+            params.append(loan_id)
+        if request_id:
+            clauses.append("request_id = ?")
+            params.append(request_id)
+        if verification_status:
+            clauses.append("verification_status = ?")
+            params.append(verification_status)
+        where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._read_conn() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM uploaded_documents{where_sql} ORDER BY created_at DESC",
+                tuple(params),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def update_uploaded_document_status(
+        self,
+        *,
+        document_id: str,
+        status: str,
+        verified_by: str,
+        notes: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        now_iso = _utc_now_iso()
+        with self._write_tx() as conn:
+            existing = conn.execute(
+                "SELECT document_id FROM uploaded_documents WHERE document_id = ?",
+                (document_id,),
+            ).fetchone()
+            if existing is None:
+                return None
+            conn.execute(
+                """
+                UPDATE uploaded_documents
+                SET verification_status = ?, verified_by = ?, verified_at = ?,
+                    verification_notes = ?, updated_at = ?
+                WHERE document_id = ?
+                """,
+                (status, verified_by, now_iso, notes, now_iso, document_id),
+            )
+            row = conn.execute("SELECT * FROM uploaded_documents WHERE document_id = ?", (document_id,)).fetchone()
+            return dict(row)

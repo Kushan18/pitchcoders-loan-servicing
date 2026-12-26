@@ -1,0 +1,550 @@
+/* Employee Servicing Workbench Login — Scoped design inspired by supplied employee-workench-login.html.
+ * Uses local system fonts only (zero external CDN / Google Fonts dependencies).
+ */
+.emp-login-shell {
+  --emp-ink: #0d2b3a;
+  --emp-ink2: #15404f;
+  --emp-teal: #35c2b3;
+  --emp-gold: #f2b84b;
+  --emp-bg: #f5f8f9;
+  --emp-surface: #ffffff;
+  --emp-text: #12262f;
+  --emp-muted: #566b74;
+  --emp-line: #d3dfe3;
+  --emp-err: #b3261e;
+  --emp-focus: #0f7d73;
+  --emp-serif: Georgia, "Palatino Linotype", "Book Antiqua", "Times New Roman", serif;
+  --emp-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  min-height: 100vh;
+  background: var(--emp-bg);
+  color: var(--emp-text);
+  font: 400 16px/1.5 var(--emp-sans);
+}
+
+/* Left panel: illustrative four-stage approval timeline */
+.emp-login-story {
+  background: radial-gradient(110% 80% at 100% 0%, var(--emp-ink2), var(--emp-ink) 62%);
+  color: #e9f3f5;
+  padding: 48px clamp(24px, 5vw, 72px);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 30px;
+}
+
+.emp-login-brand {
+  font: 600 18px/1 var(--emp-sans);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  letter-spacing: 0.15px;
+}
+
+.emp-login-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--emp-teal);
+  display: grid;
+  place-items: center;
+  color: #06242a;
+  font: 700 15px/1 var(--emp-sans);
+  flex-shrink: 0;
+}
+
+.emp-login-story h1 {
+  font: 500 clamp(30px, 3.6vw, 46px)/1.1 var(--emp-serif);
+  margin: 0 0 12px;
+  max-width: 16ch;
+  letter-spacing: -0.4px;
+  color: #f4fafb;
+}
+
+.emp-login-lede {
+  margin: 0;
+  color: #a9c3cb;
+  max-width: 42ch;
+  font-size: 15.5px;
+}
+
+.emp-timeline-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.emp-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.emp-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 40px 1fr;
+  gap: 16px;
+  padding-bottom: 22px;
+}
+
+.emp-step:last-child {
+  padding-bottom: 0;
+}
+
+.emp-step:not(:last-child)::before,
+.emp-step:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 19px;
+  top: 44px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 2px;
+}
+
+.emp-step:not(:last-child)::before {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.emp-step:not(:last-child)::after {
+  background: var(--emp-teal);
+  transform: scaleY(0);
+  transform-origin: top;
+  transition: transform 0.7s ease;
+}
+
+.emp-step.done:not(:last-child)::after {
+  transform: scaleY(1);
+}
+
+.emp-node {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  background: #0f3140;
+  display: grid;
+  place-items: center;
+  color: #8fb0b9;
+  transition: background-color 0.4s ease, border-color 0.4s ease, color 0.4s ease, box-shadow 0.4s ease;
+}
+
+.emp-node svg {
+  width: 19px;
+  height: 19px;
+  grid-area: 1 / 1;
+  transition: opacity 0.3s ease;
+}
+
+.emp-node .emp-icon-lock {
+  opacity: 0;
+}
+
+.emp-step.locked .emp-node .emp-icon-main {
+  opacity: 0;
+}
+
+.emp-step.locked .emp-node .emp-icon-lock {
+  opacity: 1;
+}
+
+.emp-step.done .emp-node {
+  background: var(--emp-teal);
+  border-color: var(--emp-teal);
+  color: #06242a;
+}
+
+.emp-step.active .emp-node {
+  border-color: var(--emp-gold);
+  color: var(--emp-gold);
+  box-shadow: 0 0 0 6px rgba(242, 184, 75, 0.18);
+}
+
+.emp-step-stage2 .emp-node {
+  border-color: rgba(242, 184, 75, 0.45);
+}
+
+.emp-step-stage2.locked .emp-node {
+  color: #d6c38d;
+}
+
+.emp-step h3 {
+  margin: 2px 0 3px;
+  font: 600 16px/1.3 var(--emp-sans);
+  color: #f4fafb;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.emp-step p {
+  margin: 0;
+  font-size: 13.5px;
+  color: #8fb0b9;
+  max-width: 46ch;
+  transition: color 0.4s ease;
+}
+
+.emp-step.active p,
+.emp-step.done p {
+  color: #bdd3d9;
+}
+
+.emp-step.locked p {
+  color: #87a7b1;
+}
+
+.emp-badge {
+  font: 500 11.5px/1.3 var(--emp-sans);
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #a9c3cb;
+}
+
+.emp-step-stage2 .emp-badge,
+.emp-step.active .emp-badge {
+  border-color: var(--emp-gold);
+  color: var(--emp-gold);
+}
+
+.emp-timeline-note {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: #7ea1ac;
+}
+
+/* Right panel: employee sign-in form */
+.emp-login-panel {
+  display: grid;
+  place-items: center;
+  padding: 40px clamp(20px, 5vw, 64px);
+}
+
+.emp-login-card {
+  width: 100%;
+  max-width: 396px;
+}
+
+.emp-login-card h2 {
+  font: 500 32px/1.15 var(--emp-serif);
+  margin: 0 0 6px;
+  color: var(--emp-text);
+}
+
+.emp-login-sub {
+  color: var(--emp-muted);
+  margin: 0 0 20px;
+  font-size: 15px;
+}
+
+.emp-login-roles {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 22px;
+  flex-wrap: wrap;
+}
+
+.emp-login-roles span {
+  font: 500 12.5px/1.3 var(--emp-sans);
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(211, 223, 227, 0.65);
+  color: var(--emp-text);
+  border: 1px solid rgba(13, 43, 58, 0.08);
+}
+
+.emp-login-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.emp-login-tab {
+  border: 1.5px solid var(--emp-line);
+  background: var(--emp-surface);
+  color: var(--emp-muted);
+  border-radius: 9px;
+  padding: 8px 10px;
+  font: 500 13px var(--emp-sans);
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.emp-login-tab.is-active {
+  border-color: var(--emp-ink);
+  background: var(--emp-ink);
+  color: #ffffff;
+}
+
+.emp-login-field {
+  margin-bottom: 16px;
+}
+
+.emp-login-field label {
+  display: block;
+  font: 500 14px var(--emp-sans);
+  margin: 0 0 6px;
+  color: var(--emp-text);
+}
+
+.emp-login-inwrap {
+  position: relative;
+}
+
+.emp-login-input {
+  width: 100%;
+  font: 400 16px var(--emp-sans);
+  color: var(--emp-text);
+  background: var(--emp-surface);
+  border: 1.5px solid var(--emp-line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.emp-login-input:hover {
+  border-color: var(--emp-muted);
+}
+
+.emp-login-input:focus {
+  outline: none;
+  border-color: var(--emp-focus);
+  box-shadow: 0 0 0 4px rgba(15, 125, 115, 0.2);
+}
+
+.emp-login-input[aria-invalid="true"] {
+  border-color: var(--emp-err);
+}
+
+.emp-login-toggle {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: none;
+  color: var(--emp-muted);
+  font: 500 13px var(--emp-sans);
+  padding: 8px 10px;
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.emp-login-toggle:hover {
+  color: var(--emp-text);
+}
+
+.emp-login-error {
+  color: var(--emp-err);
+  font-size: 14px;
+  margin: 0 0 14px;
+  line-height: 1.4;
+}
+
+.emp-login-go {
+  width: 100%;
+  border: 0;
+  border-radius: 10px;
+  padding: 13px;
+  font: 600 16px var(--emp-sans);
+  background: var(--emp-ink);
+  color: #ffffff;
+  cursor: pointer;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  transition: transform 0.12s ease, background-color 0.2s ease, opacity 0.2s ease;
+}
+
+.emp-login-go:hover:not(:disabled) {
+  background: var(--emp-ink2);
+  transform: translateY(-1px);
+}
+
+.emp-login-go:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.emp-login-go:disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+.emp-login-spin {
+  width: 16px;
+  height: 16px;
+  border: 2.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: emp-login-rot 0.7s linear infinite;
+}
+
+@keyframes emp-login-rot {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.emp-login-shake {
+  animation: emp-login-shake 0.36s ease;
+}
+
+@keyframes emp-login-shake {
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(5px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(2px); }
+}
+
+.emp-login-toggle:focus-visible,
+.emp-login-go:focus-visible,
+.emp-login-tab:focus-visible,
+.emp-login-demo summary:focus-visible,
+.emp-login-demo button:focus-visible {
+  outline: 3px solid var(--emp-focus);
+  outline-offset: 2px;
+}
+
+.emp-login-foot {
+  margin-top: 18px;
+  font-size: 13px;
+  color: var(--emp-muted);
+  line-height: 1.45;
+}
+
+/* Optional evaluation-only demo helper (hidden unless VITE_DEMO_MODE=true) */
+.emp-login-demo {
+  margin-top: 20px;
+  border: 1px dashed var(--emp-line);
+  border-radius: 10px;
+  padding: 2px 14px;
+  background: var(--emp-surface);
+}
+
+.emp-login-demo summary {
+  cursor: pointer;
+  padding: 11px 0;
+  font: 500 14px var(--emp-sans);
+  color: var(--emp-text);
+  border-radius: 6px;
+}
+
+.emp-login-demo p {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  color: var(--emp-muted);
+}
+
+.emp-login-demo table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+
+.emp-login-demo th {
+  text-align: left;
+  padding: 0 0 6px;
+  font: 600 11px var(--emp-sans);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--emp-muted);
+}
+
+.emp-login-demo td {
+  padding: 7px 0;
+  border-top: 1px solid var(--emp-line);
+  vertical-align: middle;
+}
+
+.emp-login-demo tr:hover td {
+  background: transparent;
+}
+
+.emp-login-demo button {
+  border: 0;
+  background: none;
+  color: var(--emp-focus);
+  font: 600 13px var(--emp-sans);
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.emp-login-demo button:hover {
+  background: rgba(15, 125, 115, 0.08);
+}
+
+.emp-login-dev-box {
+  background: var(--emp-surface);
+  border: 1px solid var(--emp-line);
+  border-radius: 10px;
+  padding: 14px;
+  margin-bottom: 16px;
+}
+
+.emp-login-dev-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--emp-text);
+}
+
+.emp-login-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  background: #f0f5f7;
+  border: 1px solid var(--emp-line);
+  border-radius: 8px;
+  padding: 10px;
+  word-break: break-all;
+  color: var(--emp-text);
+}
+
+@media (max-width: 860px) {
+  .emp-login-shell {
+    grid-template-columns: 1fr;
+  }
+  .emp-login-story {
+    padding: 26px 22px;
+    gap: 18px;
+  }
+  .emp-login-story h1 {
+    font-size: 30px;
+    max-width: none;
+  }
+  .emp-login-lede,
+  .emp-step p {
+    display: none;
+  }
+  .emp-step {
+    padding-bottom: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .emp-step::after,
+  .emp-node,
+  .emp-node svg,
+  .emp-step p,
+  .emp-login-go,
+  .emp-login-input {
+    transition-duration: 0.01ms !important;
+  }
+  .emp-login-spin,
+  .emp-login-shake {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

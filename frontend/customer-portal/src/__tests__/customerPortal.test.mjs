@@ -5,6 +5,21 @@ import path from "node:path";
 import { parseBearerToken, isTokenExpired } from "../utils/tokenAuth.js";
 import { OFFICIAL_REQUEST_TYPES, formatINR, getCustomerCurrentStatusSummary, getStatusVariant, isFinalizedStatus } from "../utils/formatters.js";
 import { apiRequest } from "../services/apiClient.js";
+import {
+  CUSTOMER_DEMO_ACCOUNTS,
+  GENERIC_LOGIN_ERROR,
+  getLoginErrorMessage,
+  hasEligibleLoans,
+  isDemoModeEnabled,
+  isDevTokenEnabled,
+} from "../utils/loginHelpers.js";
+import {
+  computeLoanProgress,
+  formatAnnualRate,
+  formatLoanTabLabel,
+  formatShortDate,
+  formatWholeINR,
+} from "../utils/loanProgress.js";
 
 function b64UrlJson(obj) {
   return Buffer.from(JSON.stringify(obj))
@@ -145,4 +160,123 @@ test("customer final decision status summary and finalized check distinguish RM 
   const awaitingInfo = getCustomerCurrentStatusSummary({ status: "awaiting_info" });
   assert.equal(awaitingInfo.variant, "warning");
   assert.match(awaitingInfo.message, /Pending your clarification/i);
+});
+
+test("customer login stays strictly customer-only with safe demo/dev gating and generic errors", () => {
+  assert.equal(getLoginErrorMessage({ status: 401, message: "Invalid username" }), GENERIC_LOGIN_ERROR);
+  assert.equal(getLoginErrorMessage({ status: 403, message: "Forbidden" }), GENERIC_LOGIN_ERROR);
+  assert.match(getLoginErrorMessage({ status: 423, message: "Account temporarily locked" }), /locked/i);
+  assert.match(getLoginErrorMessage({ status: 429, message: "Too many login attempts" }), /too many/i);
+
+  assert.equal(isDemoModeEnabled({}), false);
+  assert.equal(isDemoModeEnabled({ VITE_DEMO_MODE: "false" }), false);
+  assert.equal(isDemoModeEnabled({ VITE_DEMO_MODE: "true" }), true);
+
+  assert.equal(isDevTokenEnabled({ DEV: false, VITE_ENABLE_DEV_TOKEN: "true" }), false);
+  assert.equal(isDevTokenEnabled({ DEV: true }), false);
+  assert.equal(isDevTokenEnabled({ DEV: true, VITE_ENABLE_DEV_TOKEN: "true" }), true);
+
+  // Customer demo list has ONLY customer accounts with expected labels
+  assert.deepEqual(
+    CUSTOMER_DEMO_ACCOUNTS,
+    [
+      { username: "cust001", label: "Customer with loan" },
+      { username: "cust002", label: "Customer with loan" },
+      { username: "cust028", label: "Customer, no linked loan" },
+    ]
+  );
+  assert.equal(hasEligibleLoans({ loans: [] }), false);
+  assert.equal(hasEligibleLoans({ loans: [{ loan_id: "LOAN-001" }] }), true);
+
+  const envDevLines = fs
+    .readFileSync(path.resolve(import.meta.dirname, "../../.env.development"), "utf8")
+    .split(/\r?\n/)
+    .filter((line) => line.trim() && !line.trim().startsWith("#"))
+    .join("\n");
+  assert.match(envDevLines, /^VITE_DEMO_MODE=true$/m);
+  assert.doesNotMatch(envDevLines, /PASSWORD|SECRET|TOKEN/i);
+
+  const loginSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../components/TokenLoginView.jsx"),
+    "utf8"
+  );
+  assert.match(loginSource, /Your loan, in plain numbers\./);
+  assert.match(loginSource, /<summary>Demo Accounts<\/summary>/);
+  assert.match(loginSource, /setUsername\(acc\.username\);\s*setPassword\(""\);/);
+  assert.match(loginSource, /LoanBalanceChart/);
+  assert.doesNotMatch(loginSource, /fakeAuth|DemoCustomer@2026|DemoEmployee@2026|lsa01|rm01|fonts\.googleapis\.com/i);
+  assert.doesNotMatch(loginSource, /data-role="employee"|Employee<\/button>/i);
+});
+
+test("computeLoanProgress calculates real amortization balance, labels, and instalments paid", () => {
+  const loan1 = {
+    loan_id: "LOAN-001",
+    loan_type: "personal_loan",
+    principal: 100000,
+    annual_rate: 10.0,
+    term_months: 12,
+    calculated_emi: 8791.59,
+    original_due_date: "2026-12-25",
+  };
+  const payments = [
+    { loan_id: "LOAN-001", paid_date: "2026-09-14", amount_paid: 8791.59 },
+    { loan_id: "LOAN-001", paid_date: "2026-10-14", amount_paid: 8791.59 },
+    { loan_id: "LOAN-001", paid_date: "2026-11-14", amount_paid: 8791.59 },
+    { loan_id: "LOAN-001", paid_date: "2026-12-14", amount_paid: 9120.0 },
+    { loan_id: "LOAN-002", paid_date: "2026-09-14", amount_paid: 15039.21 },
+  ];
+  const progress = computeLoanProgress(loan1, payments);
+  assert.equal(progress.paidCount, 4);
+  assert.equal(progress.termMonths, 12);
+  assert.equal(formatWholeINR(progress.balanceLeft), "₹67,767");
+  assert.equal(formatWholeINR(progress.principal), "₹1,00,000");
+  assert.equal(formatAnnualRate(progress.annualRate), "10% a year");
+  assert.equal(formatShortDate(progress.nextDueDate), "25 Dec 2026");
+  assert.equal(formatLoanTabLabel(loan1), "LOAN-001 Personal");
+  assert.equal(
+    formatLoanTabLabel({ loan_id: "LOAN-002", loan_type: "home_loan" }),
+    "LOAN-002 Home"
+  );
+  assert.equal(Math.round(progress.progressPct), 33);
+
+  const zeroPaid = computeLoanProgress(loan1, []);
+  assert.equal(zeroPaid.paidCount, 0);
+  assert.equal(formatWholeINR(zeroPaid.balanceLeft), "₹1,00,000");
+
+  // Payment variation detection + confirmed-status filtering + backend balance preference
+  const varied = computeLoanProgress(loan1, [
+    ...payments.slice(0, 3),
+    {
+      payment_id: "PAY-0004",
+      loan_id: "LOAN-001",
+      period_number: 4,
+      paid_date: "2026-12-14",
+      amount_paid: 9120.0,
+      payment_change_reason: "Interest rate revision during loan term",
+    },
+    {
+      payment_id: "PAY-0005-PEND",
+      loan_id: "LOAN-001",
+      period_number: 5,
+      status: "pending",
+      paid_date: "",
+      amount_paid: 0,
+    },
+    {
+      payment_id: "PAY-0004",
+      loan_id: "LOAN-001",
+      period_number: 4,
+      paid_date: "2026-12-14",
+      amount_paid: 9120.0,
+    },
+  ]);
+  assert.equal(varied.paidCount, 4);
+  assert.equal(varied.hasBackendBalance, false);
+  assert.equal(varied.hasAuthoritativeBalanceHistory, false);
+  assert.equal(varied.paymentVariations.length, 1);
+  assert.equal(varied.paymentVariations[0].period_number, 4);
+
+  const backendBal = computeLoanProgress({ ...loan1, remaining_balance: 65432.1 }, payments);
+  assert.equal(backendBal.hasBackendBalance, true);
+  assert.equal(backendBal.balanceLeft, 65432.1);
 });

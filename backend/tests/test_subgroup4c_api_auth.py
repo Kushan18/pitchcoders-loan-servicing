@@ -61,7 +61,13 @@ class Subgroup4CAPIAuthTests(unittest.TestCase):
         self.assertIn("expired", r_exp.json()["detail"].lower())
 
         # Development token rejected in production environment
-        with patch.dict(os.environ, {"APP_ENV": "production", "AUTH_SECRET_KEY": "test-prod-secret-key"}):
+        with patch.dict(
+            os.environ,
+            {
+                "APP_ENV": "production",
+                "AUTH_SECRET_KEY": "ProdTest-9xK2#mQ7$vL4@pR8!wZ5&nB3*jF6",
+            },
+        ):
             dev_tok = create_access_token("user-dev", "customer", customer_id="CUST-A", env="development")
             r_prod = self.client.get("/api/v1/requests", headers=self._auth(dev_tok))
             self.assertEqual(r_prod.status_code, 401)

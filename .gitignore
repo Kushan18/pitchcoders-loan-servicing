@@ -3,7 +3,11 @@
 __pycache__/
 *.pyc
 chroma_db/
+chroma/
 backend/data/workflow/*.db*
+backend/data/workflow/pre_migration_backups/
+backend/data/backups/
+backend/data/uploads/
 node_modules/
 dist/
 .vite/

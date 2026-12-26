@@ -11,9 +11,35 @@ import {
   isFinalizedStatus,
 } from "../utils/formatters";
 
-export function RequestDetailPage({ session, requestId, onBack, onUpdated }) {
+const DOCUMENT_CATEGORIES = [
+  "Customer ID proof",
+  "Address proof",
+  "Latest 3 months salary slips",
+  "Form 16 / IT return acknowledgment",
+  "Bank statement showing income flow",
+  "Current loan statement",
+  "EMI payment history",
+  "Property documents",
+  "Valuation report",
+];
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      const idx = result.indexOf(",");
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error("Could not read selected file."));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function RequestDetailPage({ session, requestId, onBack, onUpdated, onUnauthorized }) {
   const [detail, setDetail] = useState(null);
   const [notifications, setNotifications] = useState([]);
+  const [uploadedDocs, setUploadedDocs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [clarNote, setClarNote] = useState("");
@@ -21,6 +47,12 @@ export function RequestDetailPage({ session, requestId, onBack, onUpdated }) {
   const [clarNewDate, setClarNewDate] = useState("");
   const [clarSubmitting, setClarSubmitting] = useState(false);
   const [clarMessage, setClarMessage] = useState("");
+
+  // Document upload state
+  const [uploadCategory, setUploadCategory] = useState(DOCUMENT_CATEGORIES[0]);
+  const [uploadFile, setUploadFile] = useState(null);
+  const [uploadSubmitting, setUploadSubmitting] = useState(false);
+  const [uploadMsg, setUploadMsg] = useState("");
 
   const activeAbortRef = useRef(null);
   const detailSeqRef = useRef(0);
@@ -38,16 +70,22 @@ export function RequestDetailPage({ session, requestId, onBack, onUpdated }) {
     setLoading(true);
     setError("");
     try {
-      const [reqData, notifData] = await Promise.all([
+      const [reqData, notifData, docData] = await Promise.all([
         customerApi.getRequestDetail(session.token, requestId, controller.signal),
         customerApi.getNotifications(session.token, requestId, controller.signal),
+        customerApi.listDocuments(session.token, { request_id: requestId }, controller.signal).catch(() => []),
       ]);
       if (seq !== detailSeqRef.current) return;
       setDetail(reqData);
       setNotifications(Array.isArray(notifData) ? notifData : []);
+      setUploadedDocs(Array.isArray(docData) ? docData : []);
       setClarLoanId(reqData.loan_id || "");
     } catch (err) {
       if (err.name === "AbortError" || seq !== detailSeqRef.current) return;
+      if (err.status === 401 && typeof onUnauthorized === "function") {
+        onUnauthorized(err.message);
+        return;
+      }
       setError(err.message || "Unable to load request details.");
     } finally {
       if (seq === detailSeqRef.current) {
@@ -57,7 +95,7 @@ export function RequestDetailPage({ session, requestId, onBack, onUpdated }) {
         }
       }
     }
-  }, [requestId, session?.token]);
+  }, [requestId, session?.token, onUnauthorized]);
 
   useEffect(() => {
     setDetail(null);
@@ -105,9 +143,53 @@ export function RequestDetailPage({ session, requestId, onBack, onUpdated }) {
       setNotifications(Array.isArray(notifData) ? notifData : []);
       if (typeof onUpdated === "function") await onUpdated();
     } catch (err) {
+      if (err.status === 401 && typeof onUnauthorized === "function") {
+        onUnauthorized(err.message);
+        return;
+      }
       setError(err.message || "Failed to submit clarification.");
     } finally {
       setClarSubmitting(false);
+    }
+  };
+
+  const handleDocumentUpload = async (e) => {
+    e.preventDefault();
+    setUploadMsg("");
+    setError("");
+    if (!uploadFile) {
+      setError("Please choose a PDF, PNG, or JPEG file to upload.");
+      return;
+    }
+    if (uploadFile.size > 10 * 1024 * 1024) {
+      setError("Selected file exceeds the 10 MB maximum upload limit.");
+      return;
+    }
+    setUploadSubmitting(true);
+    try {
+      const contentBase64 = await fileToBase64(uploadFile);
+      const created = await customerApi.uploadDocument(session.token, {
+        customer_id: session.customerId,
+        loan_id: detail?.loan_id || null,
+        request_id: requestId,
+        document_category: uploadCategory,
+        filename: uploadFile.name,
+        content_type: uploadFile.type || null,
+        content_base64: contentBase64,
+      });
+      setUploadedDocs((prev) => [created, ...prev]);
+      setUploadFile(null);
+      setUploadMsg(
+        `Uploaded '${created.original_filename}' (${created.document_id}). Status is 'pending' — an employee must verify it.`
+      );
+    } catch (err) {
+      if (err.status === 401 && typeof onUnauthorized === "function") {
+        onUnauthorized(err.message);
+        return;
+      }
+      setError(err.message || "Document upload failed.");
+    } finally {
+      setUploadSubmitting(false);
     }
   };
 
@@ -223,17 +305,18 @@ export function RequestDetailPage({ session, requestId, onBack, onUpdated }) {
           <div className={`alert alert-${statusSummary.variant}`} style={{ marginBottom: 12 }}>
             <strong>Current Status:</strong> {statusSummary.message}
           </div>
-          {detail.decision && (
+          {(detail.decision === "approved" || detail.decision === "rejected") && (
             <div
-              className={`alert ${
-                detail.decision === "approve" || detail.decision === "approved"
-                  ? "alert-success"
-                  : "alert-danger"
-              }`}
+              className={`alert ${detail.decision === "approved" ? "alert-success" : "alert-danger"}`}
               style={{ marginBottom: 12 }}
             >
               <strong>Final Employee Decision:</strong> {formatStatusText(detail.decision)}
               {detail.feedback && <div style={{ marginTop: 4 }}>Feedback: {detail.feedback}</div>}
+            </div>
+          )}
+          {!isTerminal && detail.escalation_required && (
+            <div className="alert alert-warning" style={{ marginBottom: 12 }}>
+              <strong>Under Escalated Review:</strong> Your request has been flagged for senior employee review. No final decision has been recorded yet.
             </div>
           )}
           {isTerminal ? (
@@ -288,7 +371,7 @@ export function RequestDetailPage({ session, requestId, onBack, onUpdated }) {
 
             <div>
               <div style={{ fontSize: 12, fontWeight: 650, color: "var(--slate-500)", textTransform: "uppercase" }}>
-                Cited Policy Passages ({policyFindings.length})
+                Cited Policy Passages ({policyFindings.length}) — Fictional Demo Policies
               </div>
               {policyFindings.length === 0 ? (
                 <div style={{ fontSize: 13, color: "var(--slate-500)", marginTop: 4 }}>No policy citations returned.</div>
@@ -345,6 +428,82 @@ export function RequestDetailPage({ session, requestId, onBack, onUpdated }) {
           </div>
         </section>
       )}
+
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h3 className="card-title">Supporting Document Upload</h3>
+            <p className="card-subtitle">
+              Upload PDF, PNG, or JPEG documents (max 10 MB). Uploaded files remain <strong>Pending</strong> until verified by an authorized employee.
+            </p>
+          </div>
+        </div>
+        {uploadMsg && (
+          <div className="alert alert-success" style={{ marginBottom: 12 }}>
+            {uploadMsg}
+          </div>
+        )}
+        <form onSubmit={handleDocumentUpload} className="stack-md" style={{ marginBottom: uploadedDocs.length > 0 ? 16 : 0 }}>
+          <div className="grid-2">
+            <div className="field">
+              <label htmlFor="doc-upload-category">Document Category</label>
+              <select
+                id="doc-upload-category"
+                className="select"
+                value={uploadCategory}
+                onChange={(e) => setUploadCategory(e.target.value)}
+              >
+                {DOCUMENT_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="doc-upload-file">Select File (.pdf, .png, .jpg)</label>
+              <input
+                id="doc-upload-file"
+                type="file"
+                accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"
+                className="input"
+                onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+              />
+            </div>
+          </div>
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <button type="submit" className="btn btn-primary" disabled={uploadSubmitting}>
+              {uploadSubmitting ? "Uploading..." : "Upload Document"}
+            </button>
+          </div>
+        </form>
+        {uploadedDocs.length > 0 && (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Document ID</th>
+                  <th>Category</th>
+                  <th>Filename</th>
+                  <th>Verification</th>
+                  <th>Uploaded</th>
+                </tr>
+              </thead>
+              <tbody>
+                {uploadedDocs.map((ud) => (
+                  <tr key={ud.document_id}>
+                    <td><code>{ud.document_id}</code></td>
+                    <td>{ud.document_category}</td>
+                    <td>{ud.original_filename}</td>
+                    <td><StatusBadge status={ud.verification_status} /></td>
+                    <td>{formatDateTime(ud.created_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       <section className="card">
         <div className="card-header">

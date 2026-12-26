@@ -118,6 +118,7 @@ class WorkflowState(TypedDict, total=False):
     review_stage: str
     lsa_review: Optional[Dict[str, Any]]
     completed_stages: List[str]
+    investigation_completed: bool
     clarification_prompt: Optional[str]
     clarification_response: Optional[Dict[str, Any]]
     retry_count: int
@@ -166,6 +167,7 @@ def _deep_defaults() -> Dict[str, Any]:
         "review_stage": ReviewStage.NOT_STARTED.value,
         "lsa_review": None,
         "completed_stages": [],
+        "investigation_completed": False,
         "clarification_prompt": None,
         "clarification_response": None,
         "retry_count": 0,

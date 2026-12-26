@@ -7,7 +7,7 @@ import { QueueOverviewPage } from "./pages/QueueOverviewPage";
 import { InvestigationDetailPage } from "./pages/InvestigationDetailPage";
 
 function EmployeeWorkbenchShell() {
-  const { session, loginWithToken, logout } = useAuth();
+  const { session, loginWithToken, loginWithSession, logout } = useAuth();
   const [authBanner, setAuthBanner] = useState("");
   const [activePage, setActivePage] = useState("queue");
   const [selectedRequestId, setSelectedRequestId] = useState("");
@@ -50,6 +50,11 @@ function EmployeeWorkbenchShell() {
           setAuthBanner("");
           resetNavigation();
           loginWithToken(tok);
+        }}
+        onPasswordLogin={(resp) => {
+          setAuthBanner("");
+          resetNavigation();
+          loginWithSession(resp);
         }}
       />
     );
@@ -98,6 +103,7 @@ function EmployeeWorkbenchShell() {
           requestId={selectedRequestId}
           onBack={() => setActivePage("queue")}
           onActionCompleted={refresh}
+          onUnauthorized={handleUnauthorized}
         />
       ) : (
         <QueueOverviewPage

@@ -133,14 +133,14 @@ class Phase3CSVIntegrationTests(unittest.TestCase):
                 self.assertEqual(body["loan_details"]["loan_id"], "LOAN-001")
                 self.assertEqual(body["calculation_results"]["integration_status"], "csv_loaded")
 
-        # Unknown-loan customer (CUST-028 has 0 loans) produces cannot_determine
+        # No-loan customer (CUST-028 has 0 loans) is rejected from submitting servicing requests
         r28 = self.client.post(
             "/api/v1/requests",
             headers={"Authorization": f"Bearer {self.cust28_token}"},
             json={"customer_id": "CUST-028", "request_type": "loan_modification"},
         )
-        self.assertEqual(r28.status_code, 201)
-        self.assertEqual(r28.json()["eligibility_status"], "cannot_determine")
+        self.assertEqual(r28.status_code, 400)
+        self.assertIn("no eligible loan", r28.json()["detail"].lower())
 
 
 if __name__ == "__main__":

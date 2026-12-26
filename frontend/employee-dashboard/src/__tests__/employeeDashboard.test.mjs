@@ -5,6 +5,13 @@ import path from "node:path";
 import { parseEmployeeToken, isTokenExpired } from "../utils/tokenAuth.js";
 import { REQUEST_TYPE_LABELS, formatINR, getCurrentStatusSummary, getStatusVariant, isFinalizedStatus } from "../utils/formatters.js";
 import { ApiError, apiRequest } from "../services/apiClient.js";
+import {
+  EMPLOYEE_DEMO_ACCOUNTS,
+  GENERIC_LOGIN_ERROR,
+  getLoginErrorMessage,
+  isDemoModeEnabled,
+  isDevTokenEnabled,
+} from "../utils/loginHelpers.js";
 
 function b64UrlJson(obj) {
   return Buffer.from(JSON.stringify(obj))
@@ -185,4 +192,58 @@ test("final decision status summary replaces stale pending recommendation wordin
   assert.match(detailSource, /Historical AI Investigation Recommendation/);
   assert.match(detailSource, /Read-Only Final Decision Recorded/);
   assert.match(detailSource, /alert-\$\{statusSummary\.variant\}/);
+});
+
+test("employee login stays strictly employee-only with safe demo/dev gating and generic errors", () => {
+  assert.equal(getLoginErrorMessage({ status: 401, message: "Wrong password" }), GENERIC_LOGIN_ERROR);
+  assert.match(getLoginErrorMessage({ status: 423, message: "Account temporarily locked" }), /locked/i);
+  assert.match(getLoginErrorMessage({ status: 429, message: "Too many login attempts" }), /too many/i);
+
+  assert.equal(isDemoModeEnabled({}), false);
+  assert.equal(isDemoModeEnabled({ VITE_DEMO_MODE: "true" }), true);
+  assert.equal(isDevTokenEnabled({ DEV: false, VITE_ENABLE_DEV_TOKEN: "true" }), false);
+  assert.equal(isDevTokenEnabled({ DEV: true }), false);
+  assert.equal(isDevTokenEnabled({ DEV: true, VITE_ENABLE_DEV_TOKEN: "true" }), true);
+
+  assert.deepEqual(
+    EMPLOYEE_DEMO_ACCOUNTS,
+    [
+      { username: "lsa01", roleLabel: "Loan Servicing Agent" },
+      { username: "lsa02", roleLabel: "Loan Servicing Agent" },
+      { username: "rm01", roleLabel: "Relationship Manager" },
+      { username: "rm02", roleLabel: "Relationship Manager" },
+    ]
+  );
+
+  const envDevLines = fs
+    .readFileSync(path.resolve(import.meta.dirname, "../../.env.development"), "utf8")
+    .split(/\r?\n/)
+    .filter((line) => line.trim() && !line.trim().startsWith("#"))
+    .join("\n");
+  assert.match(envDevLines, /^VITE_DEMO_MODE=true$/m);
+  assert.doesNotMatch(envDevLines, /PASSWORD|SECRET|TOKEN/i);
+
+  const loginSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../components/EmployeeLoginView.jsx"),
+    "utf8"
+  );
+  assert.match(loginSource, /Every request gets two sets of human eyes\./);
+  assert.match(loginSource, /Employee sign in/);
+  assert.match(loginSource, /Open your review queue and audit history\./);
+  assert.match(loginSource, /Access is checked on the server, and every action you take is recorded in the audit/);
+  assert.match(loginSource, /ApprovalTimeline/);
+  assert.match(loginSource, /<summary>Demo Accounts<\/summary>/);
+  assert.match(loginSource, /setUsername\(acc\.username\);\s*setPassword\(""\);/);
+  assert.doesNotMatch(loginSource, /fakeAuth|DemoCustomer@2026|DemoEmployee@2026|cust001|cust002|cust028|LoanBalanceChart|Your loan, in plain numbers|fonts\.googleapis\.com/i);
+
+  const timelineSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../components/ApprovalTimeline.jsx"),
+    "utf8"
+  );
+  assert.match(timelineSource, /Customer request received/);
+  assert.match(timelineSource, /System investigation/);
+  assert.match(timelineSource, /Loan Servicing Agent review/);
+  assert.match(timelineSource, /Relationship Manager decision/);
+  assert.match(timelineSource, /prefers-reduced-motion: reduce/);
+  assert.match(timelineSource, /Illustrative workflow guide only/);
 });

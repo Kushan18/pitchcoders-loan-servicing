@@ -139,14 +139,26 @@ class EndToEndAllFiveWorkflowsTests(unittest.TestCase):
         self.assertEqual(r_cust_clar.status_code, 200, r_cust_clar.text)
         self.assertEqual(r_cust_clar.json()["status"], "awaiting_approval")
 
-        # Workflow 5: CUST-028 documents_needed + security / RBAC / CAS checks
+        # Workflow 5: CUST-001 documents_needed checklist + CUST-028 no-loan block + security / RBAC / CAS checks
         r_docs = self.client.post(
+            "/api/v1/requests",
+            headers=self._h(self.c1_tok),
+            json={"customer_id": "CUST-001", "request_type": "documents_needed"},
+        )
+        self.assertEqual(r_docs.status_code, 201, r_docs.text)
+        self.assertEqual(len(r_docs.json()["document_checklist"]["required_docs"]), 9)
+
+        # CUST-028 (no linked loan) cannot submit servicing requests or access CUST-001's loans
+        r_c28_block = self.client.post(
             "/api/v1/requests",
             headers=self._h(self.c28_tok),
             json={"customer_id": "CUST-028", "request_type": "documents_needed"},
         )
-        self.assertEqual(r_docs.status_code, 201, r_docs.text)
-        self.assertEqual(len(r_docs.json()["document_checklist"]["required_docs"]), 9)
+        self.assertEqual(r_c28_block.status_code, 400)
+        self.assertEqual(
+            self.client.get("/api/v1/customers/CUST-001/overview", headers=self._h(self.c28_tok)).status_code,
+            403,
+        )
 
         # RBAC: Customer cannot view employee queue or another customer's request
         self.assertEqual(self.client.get("/api/v1/employee/queue", headers=self._h(self.c1_tok)).status_code, 403)
