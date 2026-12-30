@@ -20,6 +20,7 @@ from backend.app.core.auth import (
 from backend.app.core.auth_service import authenticate_user, logout_user, rotate_refresh_token
 from backend.app.core.config import get_app_env, get_settings
 from backend.app.rag import vector_store
+from backend.app.rag.pdf_loader import normalize_pdf_text
 from backend.app.schemas.auth_schemas import (
     LoginRequest,
     LogoutRequest,
@@ -46,6 +47,10 @@ from backend.app.services.document_storage import (
     generate_stored_filename,
     get_document_storage,
     validate_document_upload,
+)
+from backend.app.services.loan_balance_service import (
+    compute_authoritative_loan_progress,
+    merge_payment_records,
 )
 from backend.app.tools import csv_data_loader, document_tool, loan_data_tool
 from backend.app.tools.approval_tool import (
@@ -140,6 +145,44 @@ def _doc_row_to_response(row: Dict[str, Any]) -> UploadedDocumentResponse:
     )
 
 
+def _normalize_policy_findings_for_response(raw_findings: Any) -> List[Any]:
+    """Return a copied policy_findings list with legacy PDF mojibake repaired for display only."""
+    if not isinstance(raw_findings, list):
+        return []
+    normalized: List[Any] = []
+    for item in raw_findings:
+        if isinstance(item, dict):
+            copied = dict(item)
+            if isinstance(copied.get("text"), str):
+                copied["text"] = normalize_pdf_text(copied["text"])
+            normalized.append(copied)
+        elif isinstance(item, str):
+            normalized.append(normalize_pdf_text(item))
+        else:
+            normalized.append(item)
+    return normalized
+
+
+def _normalize_explainability_for_response(raw_explainability: Any) -> Optional[Dict[str, Any]]:
+    """Return a copied explainability dict with legacy policy_evidence mojibake repaired for display only."""
+    if not isinstance(raw_explainability, dict) or not raw_explainability:
+        return None
+    copied = dict(raw_explainability)
+    raw_evidence = copied.get("policy_evidence")
+    if isinstance(raw_evidence, list):
+        norm_evidence: List[Any] = []
+        for entry in raw_evidence:
+            if isinstance(entry, dict):
+                entry_copy = dict(entry)
+                if isinstance(entry_copy.get("excerpt"), str):
+                    entry_copy["excerpt"] = normalize_pdf_text(entry_copy["excerpt"])
+                norm_evidence.append(entry_copy)
+            else:
+                norm_evidence.append(entry)
+        copied["policy_evidence"] = norm_evidence
+    return copied
+
+
 def _record_to_loan_response(record: Dict[str, Any], *, viewer_role: str = "employee") -> LoanResponse:
     state = record["state"]
     current_status = record["status"]
@@ -170,7 +213,7 @@ def _record_to_loan_response(record: Dict[str, Any], *, viewer_role: str = "empl
         error=None if is_customer else state.get("last_error"),
         recommendation=state.get("recommendation") or None,
         explanation=state.get("explanation") or None,
-        explainability=state.get("explainability") or None,
+        explainability=_normalize_explainability_for_response(state.get("explainability")),
         current_step_detail=f"Request type: {record['request_type']} | review_stage: {record['review_stage']}",
         audit_summary=audit_summary,
         customer_id=record["customer_id"],
@@ -182,7 +225,7 @@ def _record_to_loan_response(record: Dict[str, Any], *, viewer_role: str = "empl
         eligibility_status=state.get("eligibility_status"),
         eligibility_conditions=state.get("eligibility_conditions") or {},
         informational_findings=state.get("informational_findings") or [],
-        policy_findings=state.get("policy_findings") or [],
+        policy_findings=_normalize_policy_findings_for_response(state.get("policy_findings")),
         calculation_results=state.get("calculation_results") or {},
         document_checklist=state.get("document_status") or {},
         customer_profile=state.get("customer_profile"),
@@ -855,6 +898,7 @@ def customer_overview_route(
     raw_loans = csv_data_loader.get_customer_loans(customer_id)
     loans: List[Dict[str, Any]] = []
     all_payments: List[Dict[str, Any]] = []
+    loan_progress_by_id: Dict[str, Dict[str, Any]] = {}
     for loan in raw_loans:
         enriched = dict(loan)
         if all(enriched.get(k) is not None for k in ("principal", "annual_rate", "term_months")):
@@ -865,10 +909,24 @@ def customer_overview_route(
             )
         else:
             enriched["calculated_emi"] = None
-        loans.append(enriched)
-        all_payments.extend(
-            csv_data_loader.get_payment_history(loan["loan_id"], customer_id=customer_id)
+
+        csv_loan_payments = csv_data_loader.get_payment_history(loan["loan_id"], customer_id=customer_id)
+        db_loan_payments = runner.store.list_loan_payments(loan_id=loan["loan_id"], customer_id=customer_id)
+        merged_loan_payments = merge_payment_records(csv_loan_payments, db_loan_payments)
+        rate_revisions = runner.store.list_rate_revisions(loan["loan_id"])
+
+        progress = compute_authoritative_loan_progress(
+            enriched,
+            merged_loan_payments,
+            rate_revisions=rate_revisions,
         )
+        enriched["remaining_balance"] = progress["current_balance"]
+        enriched["paid_instalments"] = progress["paid_instalments"]
+        enriched["loan_progress"] = progress
+        loan_progress_by_id[loan["loan_id"]] = progress
+
+        loans.append(enriched)
+        all_payments.extend(progress["payment_history"])
 
     doc_summary = document_tool.verify_submission(customer_id)
     uploaded_docs = [
@@ -884,6 +942,7 @@ def customer_overview_route(
     return {
         "customer": customer,
         "loans": loans,
+        "loan_progress_by_id": loan_progress_by_id,
         "payment_history": all_payments,
         "document_summary": doc_summary,
         "uploaded_documents": uploaded_docs,

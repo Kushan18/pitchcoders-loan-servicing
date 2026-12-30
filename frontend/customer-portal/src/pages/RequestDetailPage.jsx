@@ -246,7 +246,7 @@ export function RequestDetailPage({ session, requestId, onBack, onUpdated, onUna
       </section>
 
       {(detail.status === "awaiting_info" || detail.clarification_prompt) && (
-        <section className="card" style={{ borderColor: "#f59e0b", background: "#fffbeb" }}>
+        <section className="card card-clarification">
           <div className="card-header">
             <div>
               <h2 className="card-title">Clarification Requested</h2>

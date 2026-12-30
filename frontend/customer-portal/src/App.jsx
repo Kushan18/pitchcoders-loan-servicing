@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { ThemeProvider } from "./context/ThemeContext";
 import { TokenLoginView } from "./components/TokenLoginView";
 import { useCustomerData } from "./hooks/useCustomerData";
 import { PortalLayout } from "./layouts/PortalLayout";
@@ -59,6 +60,24 @@ function CustomerPortalShell() {
     resetPortalNavigation();
   }, [session?.customerId, resetPortalNavigation]);
 
+  const scrollToTop = useCallback(() => {
+    if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+      window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    }
+  }, []);
+
+  const navigateTo = useCallback(
+    (pageId) => {
+      setActivePage(pageId);
+      scrollToTop();
+    },
+    [scrollToTop]
+  );
+
+  useEffect(() => {
+    scrollToTop();
+  }, [activePage, scrollToTop]);
+
   if (!session) {
     return (
       <TokenLoginView
@@ -93,7 +112,7 @@ function CustomerPortalShell() {
     <PortalLayout
       key={session.customerId}
       activePage={activePage === "request-detail" ? "requests" : activePage}
-      onNavigate={setActivePage}
+      onNavigate={navigateTo}
       customer={overview?.customer}
       session={session}
       notificationCount={(overview?.notifications || []).length}
@@ -119,7 +138,7 @@ function CustomerPortalShell() {
               overview={overview}
               onSelectRequestType={openNewRequest}
               onOpenRequest={openRequestDetail}
-              onNavigate={setActivePage}
+              onNavigate={navigateTo}
             />
           )}
           {activePage === "loans" && <LoansAndPaymentsPage overview={overview} />}
@@ -160,8 +179,10 @@ function CustomerPortalShell() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <CustomerPortalShell />
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <CustomerPortalShell />
+      </AuthProvider>
+    </ThemeProvider>
   );
 }

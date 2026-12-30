@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { ThemeProvider } from "./context/ThemeContext";
 import { EmployeeLoginView } from "./components/EmployeeLoginView";
 import { useEmployeeQueue } from "./hooks/useEmployeeQueue";
 import { DashboardLayout } from "./layouts/DashboardLayout";
@@ -120,8 +121,10 @@ function EmployeeWorkbenchShell() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <EmployeeWorkbenchShell />
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <EmployeeWorkbenchShell />
+      </AuthProvider>
+    </ThemeProvider>
   );
 }

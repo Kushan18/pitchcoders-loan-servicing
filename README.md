@@ -21,34 +21,26 @@ cd frontend/customer-portal; npm install; npm run dev
 cd frontend/employee-dashboard; npm install; npm run dev
 ```
 
-See [LOCAL_SETUP.md](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/LOCAL_SETUP.md) for demo login accounts, environment variables, and developer Bearer token CLI commands.
+See [LOCAL_SETUP.md](./LOCAL_SETUP.md) for demo login accounts, environment variables, and developer Bearer token CLI commands.
 
 ## Documentation Index
 
-- [ARCHITECTURE.md](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/ARCHITECTURE.md) — System diagrams, agent responsibilities, and engineering guarantees
-- [SECURITY.md](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/SECURITY.md) — Authentication, RBAC, upload hardening, and remaining limitations
-- [DATABASE_DESIGN.md](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/DATABASE_DESIGN.md) — SQLite v2 schema, PostgreSQL 16 DDL, backup & rollback
-- [API_DOCUMENTATION.md](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/API_DOCUMENTATION.md) — Complete `/api/v1` endpoint reference
-- [DEPLOYMENT.md](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/DEPLOYMENT.md) — Docker Compose, Nginx SPA, and GitHub Actions CI/CD
-- [LOCAL_SETUP.md](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/LOCAL_SETUP.md) — Windows local startup commands and demo credentials
-- [TESTING.md](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/TESTING.md) — Test commands and verified execution results
-- [CHANGELOG.md](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/CHANGELOG.md) — Detailed engineering change history
+- [ARCHITECTURE.md](./ARCHITECTURE.md) — System diagrams, agent responsibilities, and engineering guarantees
+- [SECURITY.md](./SECURITY.md) — Authentication, RBAC, upload hardening, and remaining limitations
+- [DATABASE_DESIGN.md](./DATABASE_DESIGN.md) — SQLite v3 schema, PostgreSQL 16 DDL, backup & rollback
+- [API_DOCUMENTATION.md](./API_DOCUMENTATION.md) — Complete `/api/v1` endpoint reference
+- [DEPLOYMENT.md](./DEPLOYMENT.md) — Docker Compose, Nginx SPA, and GitHub Actions CI/CD
+- [LOCAL_SETUP.md](./LOCAL_SETUP.md) — Windows local startup commands and demo credentials
+- [TESTING.md](./TESTING.md) — Test commands and verified execution results
+- [CHANGELOG.md](./CHANGELOG.md) — Detailed engineering change history
 
 ## Running Verification Tests
 
 ```powershell
-# Backend & production-readiness test suite (8 modules)
-.\.venv\Scripts\python.exe -m unittest `
-  backend.tests.test_csv_validation `
-  backend.tests.test_csv_integration `
-  backend.tests.test_e2e_workflows `
-  backend.tests.test_subgroup4a_persistence `
-  backend.tests.test_subgroup4b_workflow `
-  backend.tests.test_subgroup4c_api_auth `
-  backend.tests.test_final_verification `
-  backend.tests.test_production_readiness -v
+# Backend & production-readiness test suite (10 modules, 59 tests)
+.\.venv\Scripts\python.exe -m unittest discover -s backend/tests -v
 
-# Frontends
+# Frontends (9 tests each + production builds)
 cd frontend/customer-portal; npm test; npm run build
 cd ../employee-dashboard; npm test; npm run build
 ```

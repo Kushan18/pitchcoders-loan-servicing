@@ -14,12 +14,29 @@ import {
   isDevTokenEnabled,
 } from "../utils/loginHelpers.js";
 import {
-  computeLoanProgress,
+  buildLoanProgressView,
   formatAnnualRate,
   formatLoanTabLabel,
   formatShortDate,
   formatWholeINR,
 } from "../utils/loanProgress.js";
+import {
+  TOP_NAV_TABS,
+  getCustomerInitials,
+  resolveActiveNavKey,
+  shouldShowBadge,
+} from "../utils/topNavHelpers.js";
+import {
+  THEME_MODES,
+  THEME_STORAGE_KEY,
+  applyThemeAttribute,
+  getNextToggleTheme,
+  getThemeToggleLabel,
+  normalizeThemeMode,
+  persistThemeMode,
+  readStoredThemeMode,
+  resolveEffectiveTheme,
+} from "../utils/themeHelpers.js";
 
 function b64UrlJson(obj) {
   return Buffer.from(JSON.stringify(obj))
@@ -202,81 +219,209 @@ test("customer login stays strictly customer-only with safe demo/dev gating and 
   );
   assert.match(loginSource, /Your loan, in plain numbers\./);
   assert.match(loginSource, /<summary>Demo Accounts<\/summary>/);
-  assert.match(loginSource, /setUsername\(acc\.username\);\s*setPassword\(""\);/);
+  assert.match(loginSource, /import\.meta\.env\.DEV && import\.meta\.env\.VITE_DEMO_MODE === "true"/);
+  assert.match(loginSource, /setUsername\(acc\.username\);\s*setPassword\("DemoCustomer@2026"\);/);
   assert.match(loginSource, /LoanBalanceChart/);
-  assert.doesNotMatch(loginSource, /fakeAuth|DemoCustomer@2026|DemoEmployee@2026|lsa01|rm01|fonts\.googleapis\.com/i);
+  assert.doesNotMatch(loginSource, /fakeAuth|DemoEmployee@2026|lsa01|rm01|fonts\.googleapis\.com/i);
   assert.doesNotMatch(loginSource, /data-role="employee"|Employee<\/button>/i);
 });
 
-test("computeLoanProgress calculates real amortization balance, labels, and instalments paid", () => {
-  const loan1 = {
+test("LoanProgressCard consumes backend loan_progress directly without fabricating points or technical warnings", () => {
+  const loanVerified = {
+    loan_id: "LOAN-002",
+    loan_type: "home_loan",
+    principal: 1200000,
+    annual_rate: 8.75,
+    term_months: 120,
+    calculated_emi: 15039.21,
+    original_due_date: "2026-12-28",
+    loan_progress: {
+      principal: 1200000,
+      applicable_annual_rate: 8.75,
+      term_months: 120,
+      emi: 15039.21,
+      next_due_date: "2026-12-28",
+      paid_instalments: 4,
+      balance_status: "verified",
+      current_balance: 1174566.67,
+      last_verified_balance: 1174566.67,
+      last_verified_period: 4,
+      is_paid_off: false,
+      recorded_balance_points: [
+        { period: 0, balance: 1200000 },
+        { period: 1, balance: 1193710.79 },
+        { period: 4, balance: 1174566.67 },
+      ],
+      projected_balance_points: [
+        { period: 4, balance: 1174566.67 },
+        { period: 120, balance: 0 },
+      ],
+      missing_data: [],
+    },
+  };
+  const v = buildLoanProgressView(loanVerified);
+  assert.equal(v.balanceStatus, "verified");
+  assert.equal(v.currentBalance, 1174566.67);
+  assert.equal(formatWholeINR(v.currentBalance), "₹11,74,567");
+  assert.equal(formatAnnualRate(v.annualRate), "8.75% a year");
+  assert.equal(formatShortDate(v.nextDueDate), "28 Dec 2026");
+  assert.equal(formatLoanTabLabel(loanVerified), "LOAN-002 Home");
+  assert.equal(v.recordedPoints.length, 3);
+  assert.equal(v.projectedPoints.length, 2);
+
+  // Incomplete rate history keeps ONLY backend-verified points and returns null current balance
+  const incomplete = buildLoanProgressView({
     loan_id: "LOAN-001",
     loan_type: "personal_loan",
     principal: 100000,
-    annual_rate: 10.0,
+    annual_rate: 10,
     term_months: 12,
-    calculated_emi: 8791.59,
-    original_due_date: "2026-12-25",
-  };
-  const payments = [
-    { loan_id: "LOAN-001", paid_date: "2026-09-14", amount_paid: 8791.59 },
-    { loan_id: "LOAN-001", paid_date: "2026-10-14", amount_paid: 8791.59 },
-    { loan_id: "LOAN-001", paid_date: "2026-11-14", amount_paid: 8791.59 },
-    { loan_id: "LOAN-001", paid_date: "2026-12-14", amount_paid: 9120.0 },
-    { loan_id: "LOAN-002", paid_date: "2026-09-14", amount_paid: 15039.21 },
-  ];
-  const progress = computeLoanProgress(loan1, payments);
-  assert.equal(progress.paidCount, 4);
-  assert.equal(progress.termMonths, 12);
-  assert.equal(formatWholeINR(progress.balanceLeft), "₹67,767");
-  assert.equal(formatWholeINR(progress.principal), "₹1,00,000");
-  assert.equal(formatAnnualRate(progress.annualRate), "10% a year");
-  assert.equal(formatShortDate(progress.nextDueDate), "25 Dec 2026");
-  assert.equal(formatLoanTabLabel(loan1), "LOAN-001 Personal");
-  assert.equal(
-    formatLoanTabLabel({ loan_id: "LOAN-002", loan_type: "home_loan" }),
-    "LOAN-002 Home"
+    loan_progress: {
+      principal: 100000,
+      applicable_annual_rate: 10,
+      term_months: 12,
+      emi: 8791.59,
+      paid_instalments: 4,
+      balance_status: "incomplete_rate_history",
+      current_balance: null,
+      last_verified_balance: 75925.71,
+      last_verified_period: 3,
+      recorded_balance_points: [
+        { period: 0, balance: 100000 },
+        { period: 3, balance: 75925.71 },
+      ],
+      projected_balance_points: [],
+      missing_data: ["Missing revised rate"],
+    },
+  });
+  assert.equal(incomplete.currentBalance, null);
+  assert.equal(incomplete.lastVerifiedBalance, 75925.71);
+  assert.equal(incomplete.projectedPoints.length, 0);
+
+  // Confirm exact removed technical warning text is absent from card source and legend labels are clean
+  const cardSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../components/LoanProgressCard.jsx"),
+    "utf8"
   );
-  assert.equal(Math.round(progress.progressPct), 33);
+  assert.doesNotMatch(
+    cardSource,
+    /Schedule estimate only: payment variation recorded on period 4 \(Interest rate revision during loan term\)\. Authoritative balance history is not yet exposed by the API\./
+  );
+  assert.match(cardSource, /Recorded balance/);
+  assert.match(cardSource, /Projected balance/);
 
-  const zeroPaid = computeLoanProgress(loan1, []);
-  assert.equal(zeroPaid.paidCount, 0);
-  assert.equal(formatWholeINR(zeroPaid.balanceLeft), "₹1,00,000");
+  // Missing backend loan_progress returns zero fabricated chart points
+  const noBackend = buildLoanProgressView({
+    loan_id: "LOAN-003",
+    loan_type: "personal_loan",
+    principal: 50000,
+    term_months: 12,
+  });
+  assert.equal(noBackend.balanceStatus, "unavailable");
+  assert.deepEqual(noBackend.recordedPoints, []);
+  assert.deepEqual(noBackend.projectedPoints, []);
+});
 
-  // Payment variation detection + confirmed-status filtering + backend balance preference
-  const varied = computeLoanProgress(loan1, [
-    ...payments.slice(0, 3),
-    {
-      payment_id: "PAY-0004",
-      loan_id: "LOAN-001",
-      period_number: 4,
-      paid_date: "2026-12-14",
-      amount_paid: 9120.0,
-      payment_change_reason: "Interest rate revision during loan term",
-    },
-    {
-      payment_id: "PAY-0005-PEND",
-      loan_id: "LOAN-001",
-      period_number: 5,
-      status: "pending",
-      paid_date: "",
-      amount_paid: 0,
-    },
-    {
-      payment_id: "PAY-0004",
-      loan_id: "LOAN-001",
-      period_number: 4,
-      paid_date: "2026-12-14",
-      amount_paid: 9120.0,
-    },
-  ]);
-  assert.equal(varied.paidCount, 4);
-  assert.equal(varied.hasBackendBalance, false);
-  assert.equal(varied.hasAuthoritativeBalanceHistory, false);
-  assert.equal(varied.paymentVariations.length, 1);
-  assert.equal(varied.paymentVariations[0].period_number, 4);
+test("TopNav replaces sidebar with accessible horizontal navigation and dynamic customer data", () => {
+  assert.deepEqual(
+    TOP_NAV_TABS.map((t) => t.label),
+    ["Overview", "Loans and payments", "My requests"]
+  );
+  assert.equal(resolveActiveNavKey("overview"), "overview");
+  assert.equal(resolveActiveNavKey("request-detail"), "requests");
+  assert.equal(resolveActiveNavKey("loans"), "loans");
 
-  const backendBal = computeLoanProgress({ ...loan1, remaining_balance: 65432.1 }, payments);
-  assert.equal(backendBal.hasBackendBalance, true);
-  assert.equal(backendBal.balanceLeft, 65432.1);
+  assert.equal(getCustomerInitials("Aarav Sharma", "CUST-001"), "AS");
+  assert.equal(getCustomerInitials("Shruti Pillai", "CUST-028"), "SP");
+  assert.equal(getCustomerInitials("", "CUST-002"), "CU");
+  assert.equal(getCustomerInitials("", ""), "C");
+
+  // Badges hidden when count is missing, null, undefined, NaN, or 0
+  assert.equal(shouldShowBadge(undefined), false);
+  assert.equal(shouldShowBadge(null), false);
+  assert.equal(shouldShowBadge(0), false);
+  assert.equal(shouldShowBadge(NaN), false);
+  assert.equal(shouldShowBadge(13), true);
+  assert.equal(shouldShowBadge(25), true);
+
+  const topNavSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../components/TopNav.jsx"),
+    "utf8"
+  );
+  assert.match(topNavSource, /aria-current=\{isCurrent \? "page" : undefined\}/);
+  assert.match(topNavSource, /aria-expanded=\{menuOpen\}/);
+  assert.match(topNavSource, /e\.key === "Escape"/);
+  assert.match(topNavSource, /avatarBtnRef\.current\?\.focus\(\)/);
+  assert.match(topNavSource, /\+ New request/);
+  assert.match(topNavSource, /onLogout/);
+  assert.doesNotMatch(topNavSource, /Aarav Sharma|CUST-001|>13<|>25<|location\.hash|fonts\.googleapis\.com/i);
+
+  const layoutSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../layouts/PortalLayout.jsx"),
+    "utf8"
+  );
+  assert.match(layoutSource, /<TopNav/);
+  assert.doesNotMatch(layoutSource, /className="sidebar"|<aside/);
+});
+
+test("themeHelpers safely persists theme mode, defaults to light, handles errors, and syncs TopNav toggle controls", () => {
+  assert.deepEqual(THEME_MODES, ["auto", "light", "dark"]);
+  assert.equal(normalizeThemeMode("dark"), "dark");
+  assert.equal(normalizeThemeMode("light"), "light");
+  assert.equal(normalizeThemeMode("auto"), "auto");
+  assert.equal(normalizeThemeMode("invalid"), "light");
+
+  // Mock working localStorage
+  const data = new Map();
+  const mockStorage = {
+    getItem: (k) => (data.has(k) ? data.get(k) : null),
+    setItem: (k, v) => data.set(k, v),
+    removeItem: (k) => data.delete(k),
+  };
+  assert.equal(readStoredThemeMode(mockStorage), "light");
+  assert.equal(persistThemeMode("dark", mockStorage), true);
+  assert.equal(data.get(THEME_STORAGE_KEY), "dark");
+  assert.equal(readStoredThemeMode(mockStorage), "dark");
+  assert.equal(persistThemeMode("auto", mockStorage), true);
+  assert.equal(data.get(THEME_STORAGE_KEY), "auto");
+  assert.equal(readStoredThemeMode(mockStorage), "auto");
+  assert.equal(persistThemeMode("light", mockStorage), true);
+  assert.equal(data.has(THEME_STORAGE_KEY), false);
+  assert.equal(readStoredThemeMode(mockStorage), "light");
+
+  // Mock throwing localStorage (private browsing / restricted storage)
+  const throwingStorage = {
+    getItem: () => { throw new Error("blocked"); },
+    setItem: () => { throw new Error("blocked"); },
+    removeItem: () => { throw new Error("blocked"); },
+  };
+  assert.equal(readStoredThemeMode(throwingStorage), "light");
+  assert.equal(persistThemeMode("dark", throwingStorage), false);
+
+  assert.equal(resolveEffectiveTheme("auto", "dark"), "dark");
+  assert.equal(resolveEffectiveTheme("auto", "light"), "light");
+  assert.equal(resolveEffectiveTheme("light", "dark"), "light");
+  assert.equal(resolveEffectiveTheme("dark", "light"), "dark");
+  assert.equal(getNextToggleTheme("light"), "dark");
+  assert.equal(getNextToggleTheme("dark"), "light");
+  assert.equal(getThemeToggleLabel("light"), "Switch to dark mode");
+  assert.equal(getThemeToggleLabel("dark"), "Switch to light mode");
+
+  const attrs = {};
+  const mockRoot = {
+    setAttribute: (k, v) => { attrs[k] = v; },
+    style: {},
+  };
+  applyThemeAttribute("dark", mockRoot);
+  assert.equal(attrs["data-theme"], "dark");
+  assert.equal(mockRoot.style.colorScheme, "dark");
+
+  const topNavSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../components/TopNav.jsx"),
+    "utf8"
+  );
+  assert.match(topNavSource, /cp-theme-btn/);
+  assert.match(topNavSource, /cp-theme-moon/);
+  assert.match(topNavSource, /cp-theme-sun/);
+  assert.doesNotMatch(topNavSource, /cp-theme-seg/);
 });

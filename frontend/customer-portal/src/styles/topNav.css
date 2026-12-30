@@ -1,0 +1,424 @@
+/* Customer Portal Top Navigation — Scoped styles (.cp-topbar*).
+ * Matches supplied top-navigation.html and visual reference using local system fonts only.
+ */
+.cp-topbar {
+  --cp-nav-ink: #0d2b3a;
+  --cp-nav-teal: #35c2b3;
+  --cp-nav-gold: #f2b84b;
+  --cp-nav-surface: #ffffff;
+  --cp-nav-text: #12262f;
+  --cp-nav-muted: #566b74;
+  --cp-nav-line: #dbe5e8;
+  --cp-nav-focus: #0f7d73;
+  --cp-nav-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --gx: calc(max(0px, (100vw - 1240px) / 2) + clamp(18px, 3.4vw, 44px));
+
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--cp-nav-ink);
+  color: #dcebef;
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  min-height: 64px;
+  padding: 0 var(--gx);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08);
+  font: 400 15px/1.5 var(--cp-nav-sans);
+}
+
+.cp-topbar-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font: 600 17px/1.2 var(--cp-nav-sans);
+  white-space: nowrap;
+  color: #ffffff;
+  text-decoration: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+.cp-topbar-mark {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--cp-nav-teal);
+  display: grid;
+  place-items: center;
+  color: #06242a;
+  font: 700 16px/1 var(--cp-nav-sans);
+  flex: none;
+}
+
+.cp-topbar-brand small {
+  display: block;
+  font: 400 12px/1.2 var(--cp-nav-sans);
+  color: #8fb0b9;
+}
+
+.cp-topbar-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  flex: 1;
+  align-self: stretch;
+  min-width: 0;
+}
+
+.cp-topbar-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px;
+  color: #b9d0d6;
+  font: 500 15px var(--cp-nav-sans);
+  background: none;
+  border: 0;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease, transform 0.2s ease;
+}
+
+.cp-topbar-tab::after {
+  content: "";
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 0;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: var(--cp-nav-gold);
+  transform: scaleX(0);
+  transition: transform 0.22s ease;
+}
+
+.cp-topbar-tab:hover {
+  color: #ffffff;
+  transform: scale(1.04);
+}
+
+.cp-topbar-tab:hover::after {
+  transform: scaleX(0.45);
+}
+
+.cp-topbar-tab[aria-current="page"] {
+  color: #ffffff;
+  font-weight: 600;
+  transform: scale(1.06);
+}
+
+.cp-topbar-tab[aria-current="page"]::after {
+  transform: scaleX(1);
+}
+
+.cp-topbar-count {
+  font: 600 12px/1.3 var(--cp-nav-sans);
+  background: var(--cp-nav-teal);
+  color: #06242a;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cp-topbar-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.cp-topbar-cta {
+  display: inline-flex;
+  align-items: center;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--cp-nav-gold);
+  color: #2a1d00;
+  font: 600 14px var(--cp-nav-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.cp-topbar-cta:hover {
+  transform: translateY(-1px);
+}
+
+.cp-topbar-cta[aria-current="page"] {
+  box-shadow: 0 0 0 3px rgba(242, 184, 75, 0.35);
+}
+
+.cp-topbar-iconbtn {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 0;
+  background: none;
+  display: grid;
+  place-items: center;
+  color: #dcebef;
+  cursor: pointer;
+  transition: background-color 0.15s ease, transform 0.2s ease;
+}
+
+.cp-topbar-iconbtn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  transform: scale(1.08);
+}
+
+.cp-topbar-iconbtn[aria-current="page"] {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--cp-nav-teal);
+  transform: scale(1.08);
+}
+
+.cp-topbar-iconbtn svg {
+  width: 22px;
+  height: 22px;
+}
+
+/* Sun / moon theme toggle button */
+.cp-theme-icons {
+  position: relative;
+  width: 21px;
+  height: 21px;
+  display: block;
+}
+
+.cp-theme-btn .cp-theme-icon {
+  position: absolute;
+  inset: 0;
+  width: 21px;
+  height: 21px;
+  transition: opacity 0.28s ease, transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cp-theme-btn .cp-theme-moon {
+  color: #dcebef;
+  opacity: 1;
+  transform: rotate(0deg) scale(1);
+}
+
+.cp-theme-btn .cp-theme-sun {
+  color: var(--cp-nav-gold);
+  opacity: 0;
+  transform: rotate(90deg) scale(0.55);
+}
+
+.cp-theme-btn.is-dark .cp-theme-moon {
+  opacity: 0;
+  transform: rotate(-90deg) scale(0.55);
+}
+
+.cp-theme-btn.is-dark .cp-theme-sun {
+  opacity: 1;
+  transform: rotate(0deg) scale(1);
+}
+
+.cp-topbar-iconbtn .cp-topbar-count {
+  position: absolute;
+  top: 1px;
+  right: -1px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 17px;
+  text-align: center;
+}
+
+.cp-topbar-userbtn {
+  border: 0;
+  background: none;
+  padding: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  color: inherit;
+}
+
+.cp-topbar-ava {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  display: grid;
+  place-items: center;
+  font: 600 14px/1 var(--cp-nav-sans);
+  color: #ffffff;
+  transition: background-color 0.15s ease;
+}
+
+.cp-topbar-userbtn:hover .cp-topbar-ava,
+.cp-topbar-userbtn[aria-expanded="true"] .cp-topbar-ava {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.cp-topbar-brand:focus-visible,
+.cp-topbar-tab:focus-visible,
+.cp-topbar-cta:focus-visible,
+.cp-topbar-iconbtn:focus-visible,
+.cp-topbar-userbtn:focus-visible,
+.cp-umenu-item:focus-visible {
+  outline: 3px solid var(--cp-nav-gold);
+  outline-offset: -2px;
+  border-radius: 10px;
+}
+
+.cp-umenu {
+  position: absolute;
+  right: var(--gx);
+  top: 58px;
+  min-width: 240px;
+  background: var(--surface-card, var(--cp-nav-surface));
+  color: var(--text-primary, var(--cp-nav-text));
+  border: 1px solid var(--border-color, var(--cp-nav-line));
+  border-radius: 12px;
+  padding: 8px;
+  box-shadow: var(--shadow-lg, 0 16px 40px rgba(13, 43, 58, 0.28));
+  z-index: 40;
+}
+
+.cp-umenu-head {
+  padding: 10px 12px 12px;
+  border-bottom: 1px solid var(--border-color, var(--cp-nav-line));
+  margin-bottom: 6px;
+}
+
+.cp-umenu-head b {
+  display: block;
+  font-size: 14.5px;
+  color: var(--text-primary, var(--cp-nav-text));
+}
+
+.cp-umenu-head small {
+  display: block;
+  color: var(--text-muted, var(--cp-nav-muted));
+  font-size: 12.5px;
+  margin-top: 2px;
+}
+
+.cp-umenu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: none;
+  padding: 10px 12px;
+  border-radius: 8px;
+  color: var(--text-primary, var(--cp-nav-text));
+  font: 500 14px var(--cp-nav-sans);
+  cursor: pointer;
+}
+
+.cp-umenu-item:hover {
+  background: rgba(53, 194, 179, 0.14);
+}
+
+.cp-umenu-item[aria-current="page"] {
+  color: var(--accent-teal-text, var(--cp-nav-focus));
+  font-weight: 600;
+}
+
+@media (max-width: 960px) {
+  .cp-topbar {
+    --gx: 14px;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    padding-top: 10px;
+  }
+  .cp-topbar-brand {
+    min-height: 44px;
+  }
+  .cp-topbar-brand small {
+    display: none;
+  }
+  .cp-topbar-tools {
+    margin-left: auto;
+  }
+  .cp-topbar-tabs {
+    order: 3;
+    flex: none;
+    width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    align-self: auto;
+    gap: 2px;
+  }
+  .cp-topbar-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .cp-topbar-tab {
+    height: 44px;
+    padding: 0 10px;
+    font-size: 13.5px;
+    gap: 6px;
+    transform: none !important;
+  }
+  .cp-topbar-tab::after {
+    left: 10px;
+    right: 10px;
+  }
+  .cp-topbar-count {
+    padding: 1px 6px;
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 520px) {
+  .cp-topbar {
+    --gx: 12px;
+    gap: 2px 6px;
+  }
+  .cp-topbar-brand {
+    font-size: 15px;
+    gap: 7px;
+  }
+  .cp-topbar-mark {
+    width: 28px;
+    height: 28px;
+    font-size: 14px;
+  }
+  .cp-topbar-tools {
+    gap: 3px;
+  }
+  .cp-topbar-cta {
+    height: 31px;
+    padding: 0 9px;
+    font-size: 12px;
+  }
+  .cp-topbar-iconbtn {
+    width: 32px;
+    height: 32px;
+  }
+  .cp-topbar-iconbtn svg,
+  .cp-theme-icons,
+  .cp-theme-btn .cp-theme-icon {
+    width: 18px;
+    height: 18px;
+  }
+  .cp-topbar-ava {
+    width: 32px;
+    height: 32px;
+    font-size: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cp-topbar-tab,
+  .cp-topbar-tab::after,
+  .cp-topbar-cta,
+  .cp-topbar-iconbtn,
+  .cp-topbar-ava,
+  .cp-theme-btn .cp-theme-icon {
+    transition-duration: 0.01ms !important;
+  }
+}

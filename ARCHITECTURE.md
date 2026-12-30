@@ -64,5 +64,6 @@ flowchart TD
 
 ## Implemented vs Future Recommendations
 
-- **Implemented**: SQLite WAL persistence with schema migrations v1–v2, PostgreSQL 16 DDL (`backend/migrations/postgres/001_initial_schema.sql`), bcrypt password auth, single-use refresh rotation, JTI revocation, secure local document storage with magic-byte checks, Docker/Compose/CI configs.
+- **Implemented**: SQLite WAL persistence with schema migrations v1–v3 (including `loan_payments` and `loan_rate_revisions` tables for authoritative loan progress tracking), PostgreSQL 16 DDL (`backend/migrations/postgres/001_initial_schema.sql`), bcrypt password auth, single-use refresh rotation, JTI revocation, secure local document storage with magic-byte checks, read-time PDF citation mojibake normalization, Docker/Compose/CI configs (Docker/PostgreSQL runtime not verified in this local environment).
+- **Optional LLM gateway**: FreeLLMAPI narrative summary integration is optional and currently unavailable/disabled (`ENABLE_LLM_SUMMARY=false`); deterministic workflow recommendations and fallback summaries operate without it.
 - **Future recommendations**: Runtime PostgreSQL SQLAlchemy/psycopg repository adapter (replacing SQLite driver when `DATABASE_URL` is set), Redis-backed distributed rate limiter, Azure Blob/S3 document storage adapter, enterprise OIDC/Entra ID integration via the `IdentityProvider` protocol.

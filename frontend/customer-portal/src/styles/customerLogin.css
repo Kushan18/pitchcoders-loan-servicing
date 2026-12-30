@@ -24,6 +24,27 @@
   font: 400 16px/1.5 var(--cp-sans);
 }
 
+:root[data-theme="dark"] .cp-login-shell {
+  --cp-ink: #071b26;
+  --cp-ink2: #123645;
+  --cp-bg: #071522;
+  --cp-surface: #102330;
+  --cp-text: #eef5f8;
+  --cp-muted: #93aeb8;
+  --cp-line: rgba(155, 190, 204, 0.24);
+  --cp-err: #fda4af;
+  --cp-focus: #5fe0d0;
+}
+
+:root[data-theme="dark"] .cp-login-go {
+  background: var(--cp-teal);
+  color: #052227;
+}
+
+:root[data-theme="dark"] .cp-login-go:hover:not(:disabled) {
+  background: #4fd6c8;
+}
+
 /* Left visual story panel */
 .cp-login-story {
   background: radial-gradient(120% 90% at 0% 0%, var(--cp-ink2), var(--cp-ink) 60%);

@@ -1,0 +1,74 @@
+/* Customer Dashboard Background — Theme-aware (light & dark).
+ * Preserves the dark navy three-tier hierarchy in dark mode and provides a matching
+ * clean light surface with subtle geometric outlines in light mode.
+ */
+.app-shell {
+  background-color: #f3f7f8;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='640' viewBox='0 0 640 640'%3E%3Cg fill='none' stroke='rgba(13,148,136,0.09)' stroke-width='1'%3E%3Crect x='24' y='24' width='220' height='140' rx='6' fill='rgba(13,148,136,0.018)'/%3E%3Crect x='272' y='24' width='128' height='84' rx='4'/%3E%3Crect x='424' y='24' width='192' height='196' rx='6' fill='rgba(13,43,58,0.025)'/%3E%3Crect x='24' y='192' width='140' height='210' rx='6'/%3E%3Crect x='188' y='192' width='212' height='120' rx='4' fill='rgba(13,43,58,0.02)'/%3E%3Crect x='424' y='248' width='112' height='154' rx='4'/%3E%3Crect x='552' y='248' width='64' height='92' rx='4' fill='rgba(13,148,136,0.018)'/%3E%3Crect x='188' y='340' width='212' height='168' rx='6'/%3E%3Crect x='24' y='430' width='140' height='186' rx='6' fill='rgba(13,43,58,0.02)'/%3E%3Crect x='424' y='430' width='192' height='186' rx='6'/%3E%3Crect x='188' y='532' width='96' height='84' rx='4' fill='rgba(13,148,136,0.018)'/%3E%3Crect x='304' y='532' width='96' height='84' rx='4'/%3E%3C/g%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 640px 640px;
+  background-position: top center;
+}
+
+.app-shell .cp-topbar {
+  background: #0d2b3a;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: none;
+}
+
+.app-shell .main-col {
+  background: transparent;
+}
+
+.app-shell .page-header {
+  background: transparent;
+  border-left: 1px solid rgba(15, 23, 42, 0.04);
+  border-right: 1px solid rgba(15, 23, 42, 0.04);
+  border-bottom: 1px solid rgba(13, 43, 58, 0.08);
+  box-shadow:
+    0 8px 20px -12px rgba(15, 23, 42, 0.14),
+    inset 14px 0 20px -18px rgba(15, 23, 42, 0.08),
+    inset -14px 0 20px -18px rgba(15, 23, 42, 0.08);
+  position: relative;
+  z-index: 1;
+}
+
+.app-shell .page-header h1 {
+  color: var(--text-primary);
+}
+
+.app-shell .page-header-sub {
+  color: var(--text-muted);
+}
+
+:root[data-theme="dark"] .app-shell {
+  background-color: #071522;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='640' viewBox='0 0 640 640'%3E%3Cg fill='none' stroke='rgba(53,194,179,0.08)' stroke-width='1'%3E%3Crect x='24' y='24' width='220' height='140' rx='6' fill='rgba(53,194,179,0.015)'/%3E%3Crect x='272' y='24' width='128' height='84' rx='4'/%3E%3Crect x='424' y='24' width='192' height='196' rx='6' fill='rgba(21,64,79,0.12)'/%3E%3Crect x='24' y='192' width='140' height='210' rx='6'/%3E%3Crect x='188' y='192' width='212' height='120' rx='4' fill='rgba(21,64,79,0.10)'/%3E%3Crect x='424' y='248' width='112' height='154' rx='4'/%3E%3Crect x='552' y='248' width='64' height='92' rx='4' fill='rgba(53,194,179,0.015)'/%3E%3Crect x='188' y='340' width='212' height='168' rx='6'/%3E%3Crect x='24' y='430' width='140' height='186' rx='6' fill='rgba(21,64,79,0.10)'/%3E%3Crect x='424' y='430' width='192' height='186' rx='6'/%3E%3Crect x='188' y='532' width='96' height='84' rx='4' fill='rgba(53,194,179,0.015)'/%3E%3Crect x='304' y='532' width='96' height='84' rx='4'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+:root[data-theme="dark"] .app-shell .cp-topbar {
+  background: #050f19;
+  border-bottom: 1px solid rgba(53, 194, 179, 0.14);
+  box-shadow: none;
+}
+
+:root[data-theme="dark"] .app-shell .page-header {
+  background: transparent;
+  border-left: 1px solid rgba(255, 255, 255, 0.035);
+  border-right: 1px solid rgba(255, 255, 255, 0.035);
+  border-bottom: 1px solid rgba(53, 194, 179, 0.08);
+  box-shadow:
+    0 12px 26px -12px rgba(0, 0, 0, 0.55),
+    0 3px 10px -4px rgba(0, 0, 0, 0.3),
+    inset 16px 0 22px -20px rgba(0, 0, 0, 0.55),
+    inset -16px 0 22px -20px rgba(0, 0, 0, 0.55),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.035);
+}
+
+:root[data-theme="dark"] .app-shell .page-header h1 {
+  color: #f3f8fa;
+}
+
+:root[data-theme="dark"] .app-shell .page-header-sub {
+  color: #9ab5c0;
+}

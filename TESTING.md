@@ -1,20 +1,18 @@
 # Testing & Verification Report
 
-All results below were **actually executed** on 2026-12-26 in `C:\Users\kusha\Desktop\Virtusa-Jatayu` (Python `3.11.9`, Node.js `v22.20.0`, npm `10.9.3`).
+Latest verified results recorded on 2026-12-27 in the local Windows environment (Python `3.11`, Node.js `22+`, SQLite schema version `3`).
 
-## Executed Test Summary
+## Executed Test Summary (77/77 Automated Tests Passed)
 
 | Suite | Command | Result | Duration |
 |---|---|---|---|
-| Backend & Production-Readiness (8 modules) | `.\.venv\Scripts\python.exe -m unittest ... -v` | **41 passed, 0 failed** | `67.319s` |
-| Customer Portal unit tests | `cd frontend/customer-portal; npm test` | **5 passed, 0 failed** | `298ms` |
-| Customer Portal production build | `cd frontend/customer-portal; npm run build` | **Built** (`index-D7kagViI.js`, `198.50 kB`, gzip `59.97 kB`) | `2.02s` |
-| Employee Workbench unit tests | `cd frontend/employee-dashboard; npm test` | **6 passed, 0 failed** | `784ms` |
-| Employee Workbench production build | `cd frontend/employee-dashboard; npm run build` | **Built** (`index-C3ey1ufM.js`, `190.34 kB`, gzip `58.50 kB`) | `1.61s` |
+| Backend & Production-Readiness (10 modules) | `.\.venv\Scripts\python.exe -m unittest discover -s backend/tests -v` | **59 passed, 0 failed, 0 skipped** | `130.738s` |
+| Customer Portal unit tests | `npm --prefix frontend/customer-portal test` | **9 passed, 0 failed, 0 skipped** | `1.37s` |
+| Customer Portal production build | `npm --prefix frontend/customer-portal run build` | **Built** (`index-209RU1Gh.js` `215.20 kB`, `index-BoMWrAtp.css` `33.22 kB`) | `4.46s` |
+| Employee Workbench unit tests | `npm --prefix frontend/employee-dashboard test` | **9 passed, 0 failed, 0 skipped** | `647.07ms` |
+| Employee Workbench production build | `npm --prefix frontend/employee-dashboard run build` | **Built** (`index-DuMSiUV1.js` `199.43 kB`, `index-BGK7eiKc.css` `26.87 kB`) | `3.46s` |
 
-> Baseline comparison: Prior to eliminating duplicate Policy RAG / Account Investigator execution in `eligibility_document_agent.py`, the original 34 backend tests took `49.725s`. After the optimization, the exact same 34 tests completed in `39.418s` (20.7% faster).
-
-## Backend Test Modules Covered
+## Backend Test Modules Covered (10 modules, 59 tests)
 
 1. `backend.tests.test_csv_validation` (3 tests) — schema, primary key, FK, ownership isolation.
 2. `backend.tests.test_csv_integration` (4 tests) — overview endpoint, all 5 CSV workflows, doc tools, deterministic math.
@@ -23,17 +21,22 @@ All results below were **actually executed** on 2026-12-26 in `C:\Users\kusha\De
 5. `backend.tests.test_subgroup4b_workflow` (6 tests) — checkpoint recovery, clarification pause/resume, missing policy escalation, retry backoff, fixture-injection blocking.
 6. `backend.tests.test_subgroup4c_api_auth` (5 tests) — expiry, tamper, production rejection of dev tokens, ownership, RBAC, P0 security checks.
 7. `backend.tests.test_final_verification` (5 tests) — CLI production block, `/health`/`/ready`/CORS/DB outage, explainability, exponential backoff, LLM fallback, PDF text normalization.
-8. `backend.tests.test_production_readiness` (7 tests):
-   - `test_schema_migration_version_and_backup_script`
-   - `test_bcrypt_login_refresh_rotation_logout_and_lockout`
-   - `test_jwt_header_alg_and_production_secret_validation`
-   - `test_secure_document_upload_download_isolation_and_verification`
-   - `test_security_headers_redaction_escalation_and_pagination`
-   - `test_llm_guardrail_rejects_decision_claims`
-   - `test_workflow_does_not_reinvoke_policy_rag_inside_eligibility`
+8. `backend.tests.test_production_readiness` (11 tests) — schema v3 migration & backup script, bcrypt login/refresh rotation/logout/lockout, JWT alg & secret validation, secure document upload/download/verification, security headers/redaction/escalation/pagination, LLM guardrail, single RAG invocation.
+9. `backend.tests.test_loan_balance_service` (9 tests) — authoritative loan balance ledger, CSV + DB payment merging, rate revision handling, `incomplete_rate_history` safety (no invented balances).
+10. `backend.tests.test_policy_citation_normalization` (5 tests) — clean text, legacy mojibake repair (`–`, `≥`, `≤`), idempotence, non-mutation of original state dicts, empty/`None` safety.
 
-## Items Not Verified in Local Sandbox
+## Live Verification Snapshot (2026-12-27)
 
-- Docker image builds & `docker compose up` with live PostgreSQL 16 (requires Docker daemon / network).
-- Full headless browser E2E click-through against live running servers (unit tests & Vite production builds succeeded; live server browser testing can be executed locally).
+- **Backend**: Restarted cleanly from `.venv` on `http://127.0.0.1:8000`; `GET /api/v1/health` → `200 ok`, `GET /api/v1/ready` → `200 ready`.
+- **SQLite integrity (read-only)**: Schema version `3`, `PRAGMA integrity_check = ok`, `PRAGMA foreign_key_check = []`; historical `requests` and `audit_events` SHA-256 digests unchanged.
+- **ChromaDB (`policy_chunks`)**: `7` chunks verified with `doc_version="demo-v1"`, `content_hash`, `is_fictional_demo=True`, `source_type="fictional_demo_policy"`; retrieval returns clean hits (`no_evidence: False`). Backup verified at `backend/data/backups/chroma_db_backup_20261227`.
+- **Live citation normalization**: `0` mojibake hits across live API responses and Employee Dashboard UI (`–`, `≥`, `≤` render cleanly) while raw SQLite rows remain untouched.
+- **Auth & RBAC**: Customer (`cust001`), LSA (`lsa01`), and RM (`rm01`) logins succeed; cross-customer (`403`), customer→employee (`403`), LSA→decision (`403`), RM→review (`403`), RM bypass LSA (`409`), and empty reject feedback (`400`) all enforced.
+- **Production bundle scan**: `0` matches for `DemoCustomer@2026`, `DemoEmployee@2026`, or `Demo Accounts` in either `dist/` bundle.
+
+## Items Not Verified Locally
+
+- Docker image builds and `docker compose up` (Docker daemon unavailable in local environment).
+- Live PostgreSQL 16 runtime adapter (DDL provided in `backend/migrations/postgres/001_initial_schema.sql`; active runtime uses SQLite WAL).
+- Optional FreeLLMAPI narrative summary gateway (currently unavailable/disabled; deterministic fallback works).
 - External enterprise IdP (Entra ID / OIDC) and cloud object storage (Azure Blob / S3).

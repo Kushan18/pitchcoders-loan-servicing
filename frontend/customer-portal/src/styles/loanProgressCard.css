@@ -1,5 +1,5 @@
 /* Loan Progress Card — Strictly scoped styles (.lpc-*).
- * Does not modify any global rules or other Customer Portal components.
+ * Always keeps its dark navy signature palette in both light and dark modes.
  */
 .lpc-card {
   --lpc-bg: #12242f;
@@ -7,11 +7,18 @@
   --lpc-border: rgba(155, 190, 204, 0.22);
   --lpc-text: #f3f8fa;
   --lpc-muted: #93aeb8;
+  --lpc-secondary: #b4c7cf;
   --lpc-teal: #35c2b3;
   --lpc-gold: #f2b84b;
   --lpc-track: #2b4552;
   --lpc-pill-bg: #233c49;
+  --lpc-pill-text: #b2c7d0;
   --lpc-pill-active: #0d202b;
+  --lpc-pill-active-text: #ffffff;
+  --lpc-pill-shadow: none;
+  --lpc-grid: rgba(255, 255, 255, 0.14);
+  --lpc-remaining: #8aa3ae;
+  --lpc-warn: #f4cc7c;
   --lpc-serif: Georgia, "Palatino Linotype", "Book Antiqua", "Times New Roman", serif;
   --lpc-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 
@@ -21,6 +28,19 @@
   padding: 24px 28px;
   color: var(--lpc-text);
   font-family: var(--lpc-sans);
+  box-shadow: var(--shadow-sm);
+  animation: lpc-card-enter 640ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes lpc-card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .lpc-header {
@@ -57,7 +77,7 @@
 .lpc-tab {
   border: 0;
   background: transparent;
-  color: #b2c7d0;
+  color: var(--lpc-pill-text);
   font: 600 12.5px/1.2 var(--lpc-sans);
   padding: 7px 14px;
   border-radius: 7px;
@@ -67,12 +87,13 @@
 }
 
 .lpc-tab:hover {
-  color: #ffffff;
+  color: var(--lpc-text);
 }
 
 .lpc-tab.is-active {
   background: var(--lpc-pill-active);
-  color: #ffffff;
+  color: var(--lpc-pill-active-text);
+  box-shadow: var(--lpc-pill-shadow);
 }
 
 .lpc-tab:focus-visible {
@@ -99,7 +120,7 @@
 }
 
 .lpc-grid-line {
-  stroke: rgba(255, 255, 255, 0.14);
+  stroke: var(--lpc-grid);
   stroke-width: 1;
 }
 
@@ -113,11 +134,12 @@
 
 .lpc-line-remaining {
   fill: none;
-  stroke: #8aa3ae;
+  stroke: var(--lpc-remaining);
   stroke-width: 1.8;
   stroke-dasharray: 3.5 5;
   stroke-linecap: round;
   stroke-linejoin: round;
+  transition: opacity 0.6s ease;
 }
 
 .lpc-marker {
@@ -149,7 +171,7 @@
   align-items: center;
   gap: 6px;
   font-size: 11.5px;
-  color: #a9c1ca;
+  color: var(--lpc-secondary);
 }
 
 .lpc-legend-swatch {
@@ -163,7 +185,7 @@
 }
 
 .lpc-swatch-dotted {
-  border-top: 2px dotted #8aa3ae;
+  border-top: 2px dotted var(--lpc-remaining);
 }
 
 .lpc-stats-col {
@@ -203,7 +225,7 @@
 
 .lpc-instalments {
   font-size: 12.5px;
-  color: #b4c7cf;
+  color: var(--lpc-secondary);
   margin-bottom: 22px;
 }
 
@@ -230,11 +252,23 @@
   margin: 14px 0 0;
   font-size: 11.5px;
   line-height: 1.4;
-  color: #8fa9b4;
+  color: var(--lpc-muted);
 }
 
 .lpc-disclaimer.is-warning {
-  color: #f4cc7c;
+  color: var(--lpc-warn);
+}
+
+.lpc-empty-chart {
+  display: grid;
+  place-items: center;
+  min-height: 180px;
+  border: 1px dashed var(--lpc-border);
+  border-radius: 10px;
+  color: var(--lpc-muted);
+  font-size: 13px;
+  padding: 20px;
+  text-align: center;
 }
 
 @media (max-width: 820px) {
@@ -251,7 +285,13 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .lpc-card {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
   .lpc-tab,
+  .lpc-line-remaining,
   .lpc-progress-fill {
     transition-duration: 0.01ms !important;
   }

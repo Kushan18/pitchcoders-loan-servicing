@@ -24,6 +24,27 @@
   font: 400 16px/1.5 var(--emp-sans);
 }
 
+:root[data-theme="dark"] .emp-login-shell {
+  --emp-ink: #071b26;
+  --emp-ink2: #123645;
+  --emp-bg: #071522;
+  --emp-surface: #102330;
+  --emp-text: #eef5f8;
+  --emp-muted: #93aeb8;
+  --emp-line: rgba(155, 190, 204, 0.24);
+  --emp-err: #fda4af;
+  --emp-focus: #5fe0d0;
+}
+
+:root[data-theme="dark"] .emp-login-go {
+  background: var(--emp-teal);
+  color: #052227;
+}
+
+:root[data-theme="dark"] .emp-login-go:hover:not(:disabled) {
+  background: #4fd6c8;
+}
+
 /* Left panel: illustrative four-stage approval timeline */
 .emp-login-story {
   background: radial-gradient(110% 80% at 100% 0%, var(--emp-ink2), var(--emp-ink) 62%);

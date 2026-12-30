@@ -72,7 +72,7 @@ class ProductionReadinessTests(unittest.TestCase):
 
     def test_schema_migration_version_and_backup_script(self) -> None:
         store = self.app.state.workflow_runner.store
-        self.assertEqual(store.get_schema_version(), 2)
+        self.assertEqual(store.get_schema_version(), 3)
 
         backup_dir = Path(self.tmp_dir.name) / "backups"
         out = backup_sqlite_db(self.db_path, backup_dir)
@@ -472,7 +472,7 @@ class ProductionReadinessTests(unittest.TestCase):
         if already_v2:
             self.assertEqual(res1["applied"], [])
         else:
-            self.assertEqual(res1["applied"], [1, 2])
+            self.assertEqual(res1["applied"], [1, 2, 3])
             self.assertIsNotNone(res1["backup_path"])
             self.assertTrue(Path(res1["backup_path"]).exists())
 
@@ -482,7 +482,7 @@ class ProductionReadinessTests(unittest.TestCase):
             for t, cnt in counts_before.items():
                 self.assertEqual(conn_after.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0], cnt)
             versions = [r[0] for r in conn_after.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()]
-            self.assertEqual(versions, [1, 2])
+            self.assertEqual(versions, [1, 2, 3])
         finally:
             conn_after.close()
 
@@ -491,9 +491,9 @@ class ProductionReadinessTests(unittest.TestCase):
         self.assertEqual(res2["applied"], [])
         self.assertIsNone(res2["backup_path"])
 
-        # Failing v3 migration rolls back atomically leaving v2 intact
+        # Failing v4 migration rolls back atomically leaving v3 intact
         bad_migrations = [
-            (3, "003_broken_migration", "CREATE TABLE temp_should_rollback (id INT); SELECT * FROM nonexistent_table;")
+            (4, "004_broken_migration", "CREATE TABLE temp_should_rollback (id INT); SELECT * FROM nonexistent_table;")
         ]
         with self.assertRaises(sqlite3.OperationalError):
             apply_migrations(copy_db, migrations=bad_migrations, backup_before_migrate=False)
@@ -505,7 +505,7 @@ class ProductionReadinessTests(unittest.TestCase):
             ).fetchone()
             self.assertIsNone(tbl)
             versions_rb = [r[0] for r in conn_rb.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()]
-            self.assertEqual(versions_rb, [1, 2])
+            self.assertEqual(versions_rb, [1, 2, 3])
         finally:
             conn_rb.close()
 

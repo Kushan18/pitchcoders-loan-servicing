@@ -1,6 +1,6 @@
 # Local Setup Guide (Windows PowerShell)
 
-Docker is **not required** for ordinary local development. Follow these exact commands from `C:\Users\kusha\Desktop\Virtusa-Jatayu`.
+Docker is **not required** for ordinary local development. Run the commands below from the repository root.
 
 ## Prerequisites
 
@@ -22,7 +22,7 @@ Key settings:
 - `CHROMA_DB_PATH=./chroma_db`
 - `WORKFLOW_DB_PATH=backend/data/workflow/loan_servicing.db`
 - `DOCUMENT_STORAGE_DIR=backend/data/uploads`
-- `ENABLE_LLM_SUMMARY=false` (optional FreeLLMAPI gateway at `http://127.0.0.1:31415`)
+- `ENABLE_LLM_SUMMARY=false` (optional FreeLLMAPI gateway at `http://127.0.0.1:31415`; currently unavailable/disabled, deterministic fallback summaries work without it)
 
 ## 2. Start Backend API (`http://127.0.0.1:8000`)
 
@@ -37,7 +37,7 @@ Verify readiness:
 
 ## 3. Start Customer Portal (`http://localhost:5173`)
 
-`frontend/customer-portal/.env.development` sets `VITE_DEMO_MODE=true` for `npm run dev` so the username-only **Demo Accounts** section is visible during local evaluation. Production builds (`npm run build`) ignore `.env.development` and omit it automatically. Override with `$env:VITE_DEMO_MODE="false"` to hide it in dev.
+`frontend/customer-portal/.env.development` sets `VITE_DEMO_MODE=true` for `npm run dev`. In development mode only (`import.meta.env.DEV && import.meta.env.VITE_DEMO_MODE === "true"`), clicking **Use** inside **Demo Accounts** autofills both the demo username and password. Production builds (`npm run build`) ignore `.env.development` and strip the Demo Accounts UI and demo credentials completely. Override with `$env:VITE_DEMO_MODE="false"` to hide it in dev.
 
 ```powershell
 cd frontend/customer-portal
@@ -47,7 +47,7 @@ npm run dev
 
 ## 4. Start Employee Workbench (`http://localhost:3000`)
 
-`frontend/employee-dashboard/.env.development` sets `VITE_DEMO_MODE=true` for `npm run dev` so the username-only **Demo Accounts** section is visible during local evaluation. Production builds (`npm run build`) ignore `.env.development` and omit it automatically. Override with `$env:VITE_DEMO_MODE="false"` to hide it in dev.
+`frontend/employee-dashboard/.env.development` sets `VITE_DEMO_MODE=true` for `npm run dev`. In development mode only (`import.meta.env.DEV && import.meta.env.VITE_DEMO_MODE === "true"`), clicking **Use** inside **Demo Accounts** autofills both the demo username and password. Production builds (`npm run build`) ignore `.env.development` and strip the Demo Accounts UI and demo credentials completely. Override with `$env:VITE_DEMO_MODE="false"` to hide it in dev.
 
 ```powershell
 cd frontend/employee-dashboard
@@ -83,9 +83,9 @@ Default development demo accounts (overridable via `DEMO_CUSTOMER_PASSWORD` / `D
 .\.venv\Scripts\python.exe -m backend.scripts.backup_db
 ```
 
-## 7. Refresh Live ChromaDB Policy Metadata (Optional / After Approval)
+## 7. Refresh Live ChromaDB Policy Metadata (Already Applied / Optional)
 
-Existing local `chroma_db/` chunks created prior to v2.0.0 do not contain `doc_version`, `content_hash`, `is_fictional_demo`, or `source_type`. To idempotently update the live store without duplicating chunks:
+The local `chroma_db/` collection (`7` chunks) has been updated via metadata-only `collection.update()` to include `doc_version="demo-v1"`, `content_hash`, `is_fictional_demo=True`, and `source_type="fictional_demo_policy"` (with verified backup under `backend/data/backups/chroma_db_backup_20261227`). For a brand-new environment, initialize or refresh policy metadata with:
 
 ```powershell
 .\.venv\Scripts\python.exe -m backend.scripts.init_policy_index --force

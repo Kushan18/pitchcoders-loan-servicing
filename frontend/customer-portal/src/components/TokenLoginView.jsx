@@ -22,7 +22,7 @@ export function TokenLoginView({ onLogin, onPasswordLogin, initialError = "" }) 
 
   const [tokenInput, setTokenInput] = useState("");
   // Use direct import.meta.env expressions so Vite statically tree-shakes both blocks out of prod builds.
-  const showDemoHelper = import.meta.env.VITE_DEMO_MODE === "true";
+  const showDemoHelper = import.meta.env.DEV && import.meta.env.VITE_DEMO_MODE === "true";
   const showDevToken = import.meta.env.DEV && import.meta.env.VITE_ENABLE_DEV_TOKEN === "true";
 
   const triggerError = (msg) => {
@@ -175,8 +175,8 @@ export function TokenLoginView({ onLogin, onPasswordLogin, initialError = "" }) 
             <details className="cp-login-demo">
               <summary>Demo Accounts</summary>
               <p>
-                Evaluation mode only. Clicking <strong>Use</strong> fills the username field — enter
-                the password from <code>DEMO_LOGIN_GUIDE.md</code>.
+                Local dev / evaluation mode only. Clicking <strong>Use</strong> fills both username
+                and password.
               </p>
               <table>
                 <thead>
@@ -196,9 +196,8 @@ export function TokenLoginView({ onLogin, onPasswordLogin, initialError = "" }) 
                           type="button"
                           onClick={() => {
                             setUsername(acc.username);
-                            setPassword("");
+                            setPassword("DemoCustomer@2026");
                             setError("");
-                            document.getElementById("customer-password")?.focus();
                           }}
                         >
                           Use

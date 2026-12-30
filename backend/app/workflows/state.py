@@ -313,7 +313,7 @@ def deserialize_state(data: dict) -> Dict[str, Any]:
 # -------------------------------------------------------------------------
 # Minimal test harness – execute with the project's Python environment:
 #
-#   cd c:\Users\kusha\Desktop\Virtusa-Jatayu
+#   cd <repository-root>
 #   python -c "
 #   from backend.app.workflows.state import *
 #   ...tests...

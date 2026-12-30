@@ -12,6 +12,14 @@ import {
   isDemoModeEnabled,
   isDevTokenEnabled,
 } from "../utils/loginHelpers.js";
+import {
+  EMPLOYEE_THEME_STORAGE_KEY,
+  applyEmployeeThemeAttribute,
+  getEmployeeThemeLabel,
+  getNextEmployeeTheme,
+  persistEmployeeTheme,
+  readStoredEmployeeTheme,
+} from "../utils/themeHelpers.js";
 
 function b64UrlJson(obj) {
   return Buffer.from(JSON.stringify(obj))
@@ -233,8 +241,9 @@ test("employee login stays strictly employee-only with safe demo/dev gating and 
   assert.match(loginSource, /Access is checked on the server, and every action you take is recorded in the audit/);
   assert.match(loginSource, /ApprovalTimeline/);
   assert.match(loginSource, /<summary>Demo Accounts<\/summary>/);
-  assert.match(loginSource, /setUsername\(acc\.username\);\s*setPassword\(""\);/);
-  assert.doesNotMatch(loginSource, /fakeAuth|DemoCustomer@2026|DemoEmployee@2026|cust001|cust002|cust028|LoanBalanceChart|Your loan, in plain numbers|fonts\.googleapis\.com/i);
+  assert.match(loginSource, /import\.meta\.env\.DEV && import\.meta\.env\.VITE_DEMO_MODE === "true"/);
+  assert.match(loginSource, /setUsername\(acc\.username\);\s*setPassword\("DemoEmployee@2026"\);/);
+  assert.doesNotMatch(loginSource, /fakeAuth|DemoCustomer@2026|cust001|cust002|cust028|LoanBalanceChart|Your loan, in plain numbers|fonts\.googleapis\.com/i);
 
   const timelineSource = fs.readFileSync(
     path.resolve(import.meta.dirname, "../components/ApprovalTimeline.jsx"),
@@ -246,4 +255,73 @@ test("employee login stays strictly employee-only with safe demo/dev gating and 
   assert.match(timelineSource, /Relationship Manager decision/);
   assert.match(timelineSource, /prefers-reduced-motion: reduce/);
   assert.match(timelineSource, /Illustrative workflow guide only/);
+});
+
+test("DashboardLayout provides accessible collapsible sidebar for both LSA and RM with mobile drawer support", () => {
+  const layoutSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../layouts/DashboardLayout.jsx"),
+    "utf8"
+  );
+  assert.match(layoutSource, /id="employee-sidebar"/);
+  assert.match(layoutSource, /sidebar-inner-toggle/);
+  assert.match(layoutSource, /emp-theme-btn/);
+  assert.match(layoutSource, /aria-controls="employee-sidebar"/);
+  assert.match(layoutSource, /aria-expanded=\{isExpanded\}/);
+  assert.match(layoutSource, /Expand sidebar/);
+  assert.match(layoutSource, /Collapse sidebar/);
+  assert.match(layoutSource, /Open navigation menu/);
+  assert.match(layoutSource, /Close navigation menu/);
+  assert.match(layoutSource, /Review Queue/);
+  assert.match(layoutSource, /All Requests/);
+  assert.match(layoutSource, /Loan Servicing Agent/);
+  assert.match(layoutSource, /Relationship Manager/);
+  assert.match(layoutSource, /aria-current=\{isActive \? "page" : undefined\}/);
+  assert.match(layoutSource, /e\.key === "Escape"/);
+
+  const themeCss = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../styles/theme.css"),
+    "utf8"
+  );
+  assert.match(themeCss, /\.sidebar\.is-collapsed/);
+  assert.match(themeCss, /\.sidebar\.is-mobile-open/);
+  assert.match(themeCss, /:root\[data-theme="dark"\]/);
+  assert.match(themeCss, /--surface-bg:\s*#071522/);
+  assert.match(themeCss, /--sidebar-bg:\s*#050f19/);
+  assert.match(themeCss, /--surface-card:\s*#102330/);
+  assert.match(themeCss, /prefers-reduced-motion:\s*reduce/);
+});
+
+test("employee themeHelpers defaults to light, persists safely, and sets data-theme", () => {
+  const data = new Map();
+  const mockStorage = {
+    getItem: (k) => (data.has(k) ? data.get(k) : null),
+    setItem: (k, v) => data.set(k, v),
+    removeItem: (k) => data.delete(k),
+  };
+  assert.equal(readStoredEmployeeTheme(mockStorage), "light");
+  assert.equal(persistEmployeeTheme("dark", mockStorage), true);
+  assert.equal(data.get(EMPLOYEE_THEME_STORAGE_KEY), "dark");
+  assert.equal(readStoredEmployeeTheme(mockStorage), "dark");
+  assert.equal(persistEmployeeTheme("light", mockStorage), true);
+  assert.equal(data.has(EMPLOYEE_THEME_STORAGE_KEY), false);
+  assert.equal(readStoredEmployeeTheme(mockStorage), "light");
+
+  const throwingStorage = {
+    getItem: () => { throw new Error("blocked"); },
+    setItem: () => { throw new Error("blocked"); },
+    removeItem: () => { throw new Error("blocked"); },
+  };
+  assert.equal(readStoredEmployeeTheme(throwingStorage), "light");
+  assert.equal(persistEmployeeTheme("dark", throwingStorage), false);
+
+  assert.equal(getNextEmployeeTheme("light"), "dark");
+  assert.equal(getNextEmployeeTheme("dark"), "light");
+  assert.equal(getEmployeeThemeLabel("light"), "Switch to dark mode");
+  assert.equal(getEmployeeThemeLabel("dark"), "Switch to light mode");
+
+  const attrs = {};
+  const mockRoot = { setAttribute: (k, v) => { attrs[k] = v; }, style: {} };
+  applyEmployeeThemeAttribute("dark", mockRoot);
+  assert.equal(attrs["data-theme"], "dark");
+  assert.equal(mockRoot.style.colorScheme, "dark");
 });

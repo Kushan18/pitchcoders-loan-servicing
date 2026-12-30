@@ -1,12 +1,12 @@
 # Database Design & Migration Strategy
 
-## Current Runtime Store (SQLite WAL — Schema Version 2)
+## Current Runtime Store (SQLite WAL — Schema Version 3)
 
 - Default path: `backend/data/workflow/loan_servicing.db` (configurable via `WORKFLOW_DB_PATH`).
 - Concurrency settings: `PRAGMA journal_mode=WAL`, `PRAGMA busy_timeout=10000`, `PRAGMA synchronous=NORMAL`, `PRAGMA foreign_keys=ON`.
 - LangGraph checkpointer: official `langgraph-checkpoint-sqlite` (`SqliteSaver`) sharing the same DB (`checkpoints`, `writes` tables).
-- Schema migration tracking: `schema_migrations` table records applied versions (`1`, `2`). `apply_migrations()` runs pending migrations in ascending order inside explicit `BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK` transactions and automatically creates an integrity-verified online backup in `<db_dir>/pre_migration_backups/` before modifying an existing non-empty database.
-- **Live DB status (as of 2026-12-26):** The existing local `backend/data/workflow/loan_servicing.db` (`3,489,792` bytes) has **not** yet been migrated to v2 (it holds the original 7 POC tables); migration safety and rollback were verified on a disposable copy, and v2 will apply automatically on next FastAPI startup (after creating a pre-migration backup).
+- Schema migration tracking: `schema_migrations` table records applied versions (`1`, `2`, `3`). `apply_migrations()` runs pending migrations in ascending order inside explicit `BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK` transactions and automatically creates an integrity-verified online backup in `<db_dir>/pre_migration_backups/` before modifying an existing non-empty database.
+- **Live DB status (verified 2026-12-27, read-only):** `backend/data/workflow/loan_servicing.db` is at schema version `3` (`001_initial_workflow_schema`, `002_auth_sessions_and_document_uploads`, `003_loan_payments_and_rate_revisions`) with `PRAGMA integrity_check = ok` and zero foreign-key violations.
 
 ## Core Tables
 
@@ -22,6 +22,8 @@
 | `refresh_tokens` | SHA-256 hashed single-use rotating refresh tokens | `jti` UNIQUE; index on `actor_id` |
 | `revoked_tokens` | Revoked access-token JTIs for logout invalidation | Index on `expires_at` |
 | `uploaded_documents` | Metadata for securely uploaded customer documents (`verification_status` defaults to `'pending'`) | Indexes on `customer_id`, `loan_id`, `request_id`, `verification_status` |
+| `loan_payments` | Recorded loan payment ledger rows merged with CSV history (schema v3) | Indexes on `loan_id`, `customer_id` |
+| `loan_rate_revisions` | Verified interest rate revision records (schema v3) | Index on `loan_id` |
 
 ## Synthetic Banking CSV Datasets (`backend/data/csv/`)
 
@@ -35,10 +37,10 @@ Read-only fictional banking records loaded with thread-safe mtime caching in `ba
 
 A normalized, production-ready PostgreSQL DDL mirroring schema v2 (using `JSONB`, `TIMESTAMPTZ`, `CHECK` constraints, partial indexes, and PL/pgSQL append-only trigger) is provided in:
 
-- [001_initial_schema.sql](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/backend/migrations/postgres/001_initial_schema.sql)
-- Optional driver dependencies: [requirements-postgres.txt](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/requirements-postgres.txt)
+- [001_initial_schema.sql](./backend/migrations/postgres/001_initial_schema.sql)
+- Optional driver dependencies: [requirements-postgres.txt](./requirements-postgres.txt)
 
-> Note: Runtime execution currently uses SQLite (`WorkflowStore`). Switching the live application runtime to PostgreSQL requires wiring a SQLAlchemy/`psycopg` implementation of `WorkflowStore` + `langgraph-checkpoint-postgres` behind `DATABASE_URL`.
+> Note: Runtime execution currently uses SQLite (`WorkflowStore`) and PostgreSQL deployment has **not** been verified in this local environment. Switching the live application runtime to PostgreSQL requires wiring a SQLAlchemy/`psycopg` implementation of `WorkflowStore` + `langgraph-checkpoint-postgres` behind `DATABASE_URL`.
 
 ## Backup, Verification & Rollback Strategy
 

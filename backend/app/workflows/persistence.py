@@ -25,7 +25,7 @@ from backend.app.workflows.state import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_WORKFLOW_DB_PATH = PROJECT_ROOT / "backend" / "data" / "workflow" / "loan_servicing.db"
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 
 class PersistenceError(Exception):
@@ -315,9 +315,46 @@ CREATE INDEX IF NOT EXISTS idx_uploaded_docs_request ON uploaded_documents(reque
 CREATE INDEX IF NOT EXISTS idx_uploaded_docs_status ON uploaded_documents(verification_status);
 """
 
+_MIGRATION_V3_SQL = """
+CREATE TABLE IF NOT EXISTS loan_payments (
+    payment_id TEXT PRIMARY KEY,
+    loan_id TEXT NOT NULL,
+    customer_id TEXT NOT NULL,
+    period_number INTEGER NOT NULL,
+    due_date TEXT,
+    paid_date TEXT,
+    scheduled_emi REAL,
+    amount_paid REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'confirmed',
+    payment_change_reason TEXT,
+    payment_change_evidence INTEGER,
+    source TEXT NOT NULL DEFAULT 'ledger',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_loan_payments_loan_period ON loan_payments(loan_id, period_number);
+CREATE INDEX IF NOT EXISTS idx_loan_payments_customer ON loan_payments(customer_id);
+CREATE INDEX IF NOT EXISTS idx_loan_payments_status ON loan_payments(status);
+
+CREATE TABLE IF NOT EXISTS loan_rate_revisions (
+    revision_id TEXT PRIMARY KEY,
+    loan_id TEXT NOT NULL,
+    effective_date TEXT NOT NULL,
+    annual_rate REAL NOT NULL,
+    reason TEXT,
+    source_reference TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(loan_id, effective_date, annual_rate)
+);
+
+CREATE INDEX IF NOT EXISTS idx_rate_revisions_loan_date ON loan_rate_revisions(loan_id, effective_date);
+"""
+
 MIGRATIONS: List[Tuple[int, str, str]] = [
     (1, "001_initial_workflow_schema", _MIGRATION_V1_SQL),
     (2, "002_auth_sessions_and_document_uploads", _MIGRATION_V2_SQL),
+    (3, "003_loan_payments_and_rate_revisions", _MIGRATION_V3_SQL),
 ]
 
 
@@ -1242,3 +1279,134 @@ class WorkflowStore:
             )
             row = conn.execute("SELECT * FROM uploaded_documents WHERE document_id = ?", (document_id,)).fetchone()
             return dict(row)
+
+    # ------------------------------------------------------------------
+    # Loan payment ledger & dated rate revisions (Migration v3)
+    # Kept strictly separate from loan-servicing requests.
+    # ------------------------------------------------------------------
+
+    def record_loan_payment(self, record: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
+        """Idempotently persist a loan payment record keyed by payment_id.
+
+        Returns `(row_dict, created)`. Existing payment_id returns `(existing, False)`.
+        """
+        payment_id = str(record["payment_id"]).strip()
+        if not payment_id:
+            raise ValueError("payment_id is required")
+        now_iso = _utc_now_iso()
+        evidence = record.get("payment_change_evidence")
+        ev_int = None if evidence is None else (1 if bool(evidence) else 0)
+        with self._write_tx() as conn:
+            existing = conn.execute(
+                "SELECT * FROM loan_payments WHERE payment_id = ?",
+                (payment_id,),
+            ).fetchone()
+            if existing is not None:
+                return dict(existing), False
+            conn.execute(
+                """
+                INSERT INTO loan_payments (
+                    payment_id, loan_id, customer_id, period_number, due_date, paid_date,
+                    scheduled_emi, amount_paid, status, payment_change_reason,
+                    payment_change_evidence, source, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    payment_id,
+                    str(record["loan_id"]).strip(),
+                    str(record["customer_id"]).strip(),
+                    int(record["period_number"]),
+                    record.get("due_date"),
+                    record.get("paid_date"),
+                    float(record["scheduled_emi"]) if record.get("scheduled_emi") is not None else None,
+                    float(record["amount_paid"]),
+                    str(record.get("status") or "confirmed").strip().lower(),
+                    record.get("payment_change_reason"),
+                    ev_int,
+                    str(record.get("source") or "ledger"),
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            row = conn.execute("SELECT * FROM loan_payments WHERE payment_id = ?", (payment_id,)).fetchone()
+            return dict(row), True
+
+    def list_loan_payments(
+        self,
+        *,
+        loan_id: Optional[str] = None,
+        customer_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if loan_id:
+            clauses.append("loan_id = ?")
+            params.append(loan_id)
+        if customer_id:
+            clauses.append("customer_id = ?")
+            params.append(customer_id)
+        where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._read_conn() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM loan_payments{where_sql} ORDER BY period_number ASC, due_date ASC, payment_id ASC",
+                tuple(params),
+            ).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                if d.get("payment_change_evidence") is not None:
+                    d["payment_change_evidence"] = bool(d["payment_change_evidence"])
+                out.append(d)
+            return out
+
+    def update_loan_payment_status(self, payment_id: str, status: str) -> Optional[Dict[str, Any]]:
+        now_iso = _utc_now_iso()
+        with self._write_tx() as conn:
+            existing = conn.execute("SELECT payment_id FROM loan_payments WHERE payment_id = ?", (payment_id,)).fetchone()
+            if existing is None:
+                return None
+            conn.execute(
+                "UPDATE loan_payments SET status = ?, updated_at = ? WHERE payment_id = ?",
+                (str(status).strip().lower(), now_iso, payment_id),
+            )
+            row = conn.execute("SELECT * FROM loan_payments WHERE payment_id = ?", (payment_id,)).fetchone()
+            return dict(row)
+
+    def record_rate_revision(
+        self,
+        *,
+        loan_id: str,
+        effective_date: str,
+        annual_rate: float,
+        reason: str = "",
+        source_reference: str = "",
+        revision_id: Optional[str] = None,
+    ) -> Tuple[Dict[str, Any], bool]:
+        """Idempotently record a verified dated interest-rate revision for a loan."""
+        rid = revision_id or f"rev-{uuid.uuid4().hex[:12]}"
+        now_iso = _utc_now_iso()
+        with self._write_tx() as conn:
+            existing = conn.execute(
+                "SELECT * FROM loan_rate_revisions WHERE loan_id = ? AND effective_date = ? AND annual_rate = ?",
+                (loan_id, effective_date, float(annual_rate)),
+            ).fetchone()
+            if existing is not None:
+                return dict(existing), False
+            conn.execute(
+                """
+                INSERT INTO loan_rate_revisions (
+                    revision_id, loan_id, effective_date, annual_rate, reason, source_reference, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (rid, loan_id, effective_date, float(annual_rate), reason, source_reference, now_iso),
+            )
+            row = conn.execute("SELECT * FROM loan_rate_revisions WHERE revision_id = ?", (rid,)).fetchone()
+            return dict(row), True
+
+    def list_rate_revisions(self, loan_id: str) -> List[Dict[str, Any]]:
+        with self._read_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM loan_rate_revisions WHERE loan_id = ? ORDER BY effective_date ASC, revision_id ASC",
+                (loan_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]

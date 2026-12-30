@@ -71,7 +71,7 @@ export function DashboardOverviewPage({ overview, onSelectRequestType, onOpenReq
         </div>
       </section>
 
-      <LoanProgressCard loans={loans} paymentHistory={overview?.payment_history || []} />
+      <LoanProgressCard loans={loans} />
 
       <section className="card">
         <div className="card-header">

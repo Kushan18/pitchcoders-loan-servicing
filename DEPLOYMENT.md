@@ -4,11 +4,11 @@ This guide covers containerized deployment with Docker Compose and CI/CD via Git
 
 ## Container Artifacts
 
-- Backend image: [Dockerfile.backend](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/Dockerfile.backend) (Python 3.11-slim, non-root `appuser`, healthcheck). Copies only application code, CSV fixtures, migrations, and fictional demo policy PDFs — never `.env`, local DBs, or untracked `chroma_db/`. On startup, `python -m backend.scripts.init_policy_index` idempotently initializes `/app/chroma_db` if empty.
-- Customer Portal image: [Dockerfile](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/frontend/customer-portal/Dockerfile) (multi-stage Node 22 build → Nginx 1.27 Alpine SPA).
-- Employee Workbench image: [Dockerfile](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/frontend/employee-dashboard/Dockerfile) (multi-stage Node 22 build → Nginx 1.27 Alpine SPA).
-- Nginx security headers & SPA routing: [nginx.spa.conf](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/frontend/nginx.spa.conf).
-- Orchestration: [docker-compose.yml](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/docker-compose.yml). Note: active runtime persistence currently uses SQLite WAL (`WORKFLOW_DB_PATH`). PostgreSQL 16 is placed under `profiles: ["postgres"]` as an optional future-target database initialized with `001_initial_schema.sql`.
+- Backend image: [Dockerfile.backend](./Dockerfile.backend) (Python 3.11-slim, non-root `appuser`, healthcheck). Copies only application code, CSV fixtures, migrations, and fictional demo policy PDFs — never `.env`, local DBs, or untracked `chroma_db/`. On startup, `python -m backend.scripts.init_policy_index` idempotently initializes `/app/chroma_db` if empty.
+- Customer Portal image: [Dockerfile](./frontend/customer-portal/Dockerfile) (multi-stage Node 22 build → Nginx 1.27 Alpine SPA).
+- Employee Workbench image: [Dockerfile](./frontend/employee-dashboard/Dockerfile) (multi-stage Node 22 build → Nginx 1.27 Alpine SPA).
+- Nginx security headers & SPA routing: [nginx.spa.conf](./frontend/nginx.spa.conf).
+- Orchestration: [docker-compose.yml](./docker-compose.yml). Note: active runtime persistence currently uses SQLite WAL (`WORKFLOW_DB_PATH`). PostgreSQL 16 is placed under `profiles: ["postgres"]` as an optional future-target database initialized with `001_initial_schema.sql`.
 
 ## Pre-Deployment Checklist
 
@@ -44,8 +44,8 @@ Persistent Docker volumes:
 
 ## CI/CD Pipeline
 
-[.github/workflows/ci.yml](file:///c:/Users/kusha/Desktop/Virtusa-Jatayu/.github/workflows/ci.yml) runs on every push and pull request to `main`:
-1. `backend-tests`: Installs Python 3.11 deps, indexes fictional demo policy PDFs, executes all 8 backend unittest modules.
+[.github/workflows/ci.yml](./.github/workflows/ci.yml) runs on every push and pull request to `main`:
+1. `backend-tests`: Installs Python 3.11 deps, indexes fictional demo policy PDFs, executes backend unittest modules.
 2. `frontend-customer-portal`: `npm ci`, `npm test`, `npm run build`.
 3. `frontend-employee-dashboard`: `npm ci`, `npm test`, `npm run build`.
 

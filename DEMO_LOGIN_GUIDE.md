@@ -1,6 +1,6 @@
 # Demo Login Guide — Local Evaluation Only
 
-> **CRITICAL:** These accounts are seeded **only** when `APP_ENV != production` and use strictly fictional demonstration data (`CUST-001`, `CUST-002`, `CUST-028`). Never deploy demo accounts or demo passwords to production. Frontend builds do **not** embed any passwords.
+> **CRITICAL:** These accounts are seeded **only** when `APP_ENV != production` and use strictly fictional demonstration data (`CUST-001`, `CUST-002`, `CUST-028`). Never deploy demo accounts or demo passwords to production. Development-only **Use** buttons autofill both username and password strictly when `import.meta.env.DEV && import.meta.env.VITE_DEMO_MODE === "true"`. Production builds (`npm run build`) exclude the Demo Accounts UI and demo credentials completely.
 
 ## Starting Both Separate Portals in Demo Mode
 
@@ -21,7 +21,7 @@ cd frontend/employee-dashboard
 npm run dev
 ```
 
-*(Standard `npm run build` runs in `production` mode, ignores `.env.development`, and excludes the username-only Demo Accounts helper completely from production bundles.)*
+*(Standard `npm run build` runs in `production` mode, ignores `.env.development`, and strips both the Demo Accounts UI and demo credentials completely from production bundles. In development mode, clicking **Use** autofills both username and password.)*
 
 ## Customer Portal Accounts (`http://localhost:5173`)
 
